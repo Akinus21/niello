@@ -599,13 +599,6 @@ RUN dnf install -y --skip-broken \
     stb_image_write-devel \
     jemalloc-devel
 
-# ── stb header ──────────────────────────────────────────────────────
-# stb_image_resize2-devel (installed above) already ships the header.
-# The old curl of nothings/stb master 404s: upstream moved
-# stb_image_resize2 out of that repo, so fetch nothing — copy the
-# packaged header to the /usr/include/stb/ path the greeter expects.
-RUN mkdir -p /usr/include/stb && cp /usr/include/stb_image_resize2.h /usr/include/stb/stb_image_resize2.h
-
 # ── Clone + build noctalia-greeter (Eldritch theme) ────────────────────────
 RUN git clone --depth=1 \
     https://github.com/noctalia-dev/noctalia-greeter.git \

@@ -1,0 +1,18 @@
+[Unit]
+Description=Noctalia desktop shell
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+# Belt-and-suspenders, same as niello-keyring.service: Niri's
+# spawn-at-startup imports WAYLAND_DISPLAY/DISPLAY into systemd
+# --user, but re-running it here is idempotent and protects against
+# ordering races. Without a display, Noctalia has nowhere to render.
+ExecStartPre=-/usr/bin/dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE
+ExecStart=/usr/local/bin/noctalia
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

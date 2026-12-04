@@ -787,13 +787,17 @@ COPY config/systemd/user/niello-init.timer /etc/skel/.config/systemd/user/niello
 # since the self-enable logic lives inside the script itself, which
 # nothing then triggers in the first place (chicken-and-egg).
 RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants \
-             /etc/skel/.config/systemd/user/timers.target.wants && \
+             /etc/skel/.config/systemd/user/timers.target.wants \
+             /etc/skel/.config/systemd/user/graphical-session.target.wants && \
     ln -sf ../niello-init.service \
         /etc/skel/.config/systemd/user/default.target.wants/niello-init.service && \
     ln -sf ../niello-init.timer \
-        /etc/skel/.config/systemd/user/timers.target.wants/niello-init.timer
+        /etc/skel/.config/systemd/user/timers.target.wants/niello-init.timer && \
+    ln -sf ../noctalia.service \
+        /etc/skel/.config/systemd/user/graphical-session.target.wants/noctalia.service
 COPY config/systemd/ollama.service /etc/skel/.config/systemd/user/ollama.service
 COPY config/systemd/user/niello-keyring.service /etc/skel/.config/systemd/user/niello-keyring.service
+COPY config/systemd/user/noctalia.service /etc/skel/.config/systemd/user/noctalia.service
 COPY config/cac/cac-setup /etc/skel/.local/bin/cac-setup
 RUN chmod +x /etc/skel/.local/bin/cac-setup
 

@@ -259,7 +259,6 @@ include optional=true "./noctalia-colors.kdl"
 // Service, so it's first.
 spawn-at-startup "dbus-update-activation-environment" "--systemd" "WAYLAND_DISPLAY" "DISPLAY" "XDG_CURRENT_DESKTOP" "XDG_SESSION_TYPE"
 
-spawn-at-startup "noctalia"
 
 hotkey-overlay {
     skip-at-startup
@@ -321,11 +320,11 @@ debug {
     honor-xdg-activation-with-invalid-serial
 }
 
-//  Mod+Space { spawn-sh "qs -c noctalia-shell ipc call launcher toggle"; }
+//  Mod+Space { spawn-sh "noctalia msg panel-toggle launcher"; }
 
 binds {
     Mod+Shift+Slash { show-hotkey-overlay; }
-    Mod+Space { spawn-sh "qs -c noctalia-shell ipc call launcher toggle"; }
+    Mod+Space { spawn-sh "noctalia msg panel-toggle launcher"; }
     Mod+Left { focus-column-left; }
     Mod+Down { focus-workspace-down; }
     Mod+Up { focus-workspace-up; }

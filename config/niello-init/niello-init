@@ -297,6 +297,13 @@ main() {
             && ok "niello-keyring.service: enabled" \
             || warn "niello-keyring.service: enable failed"
     fi
+sync_skel ".config/systemd/user/noctalia.service"
+systemctl --user daemon-reload 2>/dev/null || true
+if ! systemctl --user is-enabled noctalia 2>/dev/null; then
+    systemctl --user enable noctalia 2>/dev/null \
+        && ok "noctalia.service: enabled" \
+|| warn "noctalia.service: enable failed"
+    fi
 
     local ZENITY_PID=""
     if require_zenity; then
@@ -908,21 +915,28 @@ with open('$SETTINGS_FILE', 'w') as f:
     systemctl --user start ollama 2>/dev/null || true
 
     log "--- Noctalia health check ---"
-    if pgrep -x "qs" >/dev/null 2>&1 || pgrep -f "noctalia-shell" >/dev/null 2>&1; then
+    if pgrep -x "noctalia" >/dev/null 2>&1; then
         ok "Noctalia: running"
     else
         log "Noctalia: not running — attempting to start..."
-        if command -v qs >/dev/null 2>&1; then
-            nohup qs -c noctalia-shell >/dev/null 2>&1 &
-            disown >/dev/null 2>&1 || true
+        if systemctl --user start noctalia 2>/dev/null; then
             sleep 1
-            if pgrep -x "qs" >/dev/null 2>&1; then
-                ok "Noctalia: started"
+            if pgrep -x "noctalia" >/dev/null 2>&1; then
+                ok "Noctalia: started (noctalia.service)"
+else
+                warn "Noctalia: service started but no noctalia process appeared"
+            fi
+        elif command -v noctalia >/dev/null 2>&1; then
+            nohup noctalia >/dev/null 2>&1 &
+            disown >/dev/null 2>&1 || true
+sleep 1
+            if pgrep -x "noctalia" >/dev/null 2>&1; then
+                ok "Noctalia: started (direct)"
             else
-                warn "Noctalia: failed to start (qs returned immediately)"
+                warn "Noctalia: failed to start (noctalia returned immediately)"
             fi
         else
-            warn "Noctalia: qs binary not found — cannot auto-start"
+            warn "Noctalia: noctalia binary not found — cannot auto-start"
         fi
     fi
 

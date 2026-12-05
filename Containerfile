@@ -156,7 +156,7 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/fedora/tailscale.repo \
 RUN dnf install -y ydotool && \
     systemctl enable ydotool && \
     mkdir -p /etc/systemd/system/ydotool.service.d && \
-    printf '[Service]\nExecStart=\nExecStart=/usr/bin/ydotoold --socket-perm=0666\n' \
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/ydotoold --socket-path=/tmp/.ydotool_socket --socket-perm=0666\n' \
         > /etc/systemd/system/ydotool.service.d/socket-perm.conf
 
 # ananicy-cpp — auto-renices/ionices known CPU-hog processes (browsers,

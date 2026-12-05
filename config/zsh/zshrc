@@ -7,7 +7,7 @@ fi
 unsetopt hist_verify
 
 # PATH — single declaration, deduplicated
-export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:/usr/libexec:$PATH"
+export PATH="$HOME/.local/bin:$HOME/bin:/usr/local/bin:$PATH"
 
 # Oh My Zsh
 export ZSH="$HOME/.oh-my-zsh"
@@ -38,9 +38,9 @@ if command -v fzf &>/dev/null; then
 fi
 
 # eza aliases (modern ls)
-alias ls='eza -a --icons=always'
-alias ll='eza -lah --icons=always --git'
-alias lt='eza --icons=always --tree'
+alias ls='eza --icons'
+alias ll='eza -lah --icons --git'
+alias lt='eza --tree --icons'
 
 # bat alias
 alias cat='bat --style=auto'
@@ -54,3 +54,4 @@ export VISUAL='nvim'
 
 # Powerlevel10k config
 [[ -f ~/.p10k.zsh ]] && source ~/.p10k.zsh
+eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"

@@ -2,6 +2,6 @@ NAME="Niello"
 PRETTY_NAME="Niello Linux"
 ID=niello
 ID_LIKE=fedora
-HOME_URL="https://forge.akinus21.com/akinus/niello"
+HOME_URL="https://github.com/Akinus21/niello"
 VARIANT="Niello"
 VARIANT_ID=niello

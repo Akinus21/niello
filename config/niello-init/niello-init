@@ -333,7 +333,7 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             ok "Corten: present ($(corten --version 2>/dev/null || echo 'version unknown'))"
         else
             warn "Corten: missing — reinstalling..."
-            brew tap akinus/akinus21-forge https://forge.akinus21.com/akinus/homebrew-akinus21-forge \
+            brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
                 2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
             brew_ensure "akinus/akinus21-forge/corten"
         fi
@@ -347,7 +347,7 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             ok "Anvil: present ($(anvil --version 2>/dev/null || echo 'version unknown'))"
         else
             warn "Anvil: missing — reinstalling..."
-            brew tap akinus/akinus21-forge https://forge.akinus21.com/akinus/homebrew-akinus21-forge \
+            brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
                 2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
             brew_ensure "akinus/akinus21-forge/anvil"
         fi
@@ -360,14 +360,14 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             ok "akclip: present ($(akclip --version 2>/dev/null || echo 'version unknown')) — formula not yet renamed to slag"
         else
             warn "Slag/akclip: missing — reinstalling..."
-            brew tap akinus/akinus21-forge https://forge.akinus21.com/akinus/homebrew-akinus21-forge \
+            brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
                 2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
             brew_ensure "akinus/akinus21-forge/slag" \
                 || brew_ensure "akinus/akinus21-forge/akclip"
         fi
 
         log "--- Homebrew (checking all packages) ---"
-        brew tap akinus/akinus21-forge https://forge.akinus21.com/akinus/homebrew-akinus21-forge \
+        brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
             2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
             for pkg in lazygit git-delta gh gitleaks; do brew_ensure "$pkg"; done
             for pkg in atuin tmux tldr; do brew_ensure "$pkg"; done

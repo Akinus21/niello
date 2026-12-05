@@ -145,6 +145,20 @@ RUN curl -fsSL https://pkgs.tailscale.com/stable/fedora/tailscale.repo \
     dnf install -y tailscale && \
     systemctl enable tailscaled
 
+# ydotool — uinput input injection via the ydotoold system daemon.
+# This is the backend for Flux's GUI input tools (pointer_move,
+# pointer_click, type_text, key_press), so an AI working through
+# Flux can operate GUI elements directly. The package unit runs
+# the daemon as root with a 0600 socket the desktop user cannot
+# reach; the drop-in restarts it with a world-writable socket.
+# Single-user desktop and a local-only socket, so the tradeoff is
+# deliberate.
+RUN dnf install -y ydotool && \
+    systemctl enable ydotool && \
+    mkdir -p /etc/systemd/system/ydotool.service.d && \
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/ydotoold --socket-perm=0666\n' \
+        > /etc/systemd/system/ydotool.service.d/socket-perm.conf
+
 # ananicy-cpp — auto-renices/ionices known CPU-hog processes (browsers,
 # Electron apps, compilers, etc.) using rule sets, so a single runaway
 # process doesn't peg a core and starve the rest of the (already

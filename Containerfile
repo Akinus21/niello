@@ -739,6 +739,13 @@ RUN dnf install -y cargo && \
 RUN mkdir -p /etc/skel/.config/noctalia /etc/skel/.cache/noctalia
 COPY config/noctalia/ /etc/skel/.config/noctalia/
 
+# Homebrew's bin must be on the systemd user session PATH, not just
+# in interactive shells (which source brew's shellenv). Without
+# this, session processes — niri spawn-at-startup, Noctalia and
+# its plugins — cannot find brew-installed tools such as
+# akspraypaint or matugen by name.
+COPY config/environment.d/ /etc/skel/.config/environment.d/
+
 # ── Niello Noctalia templates ────────────────────────────────
 # Clones Akinus21/noctalia-templates (github.com) into
 # ~/.config/niello/noctalia-templates at build time. This is the

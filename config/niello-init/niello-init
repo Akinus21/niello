@@ -329,13 +329,13 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
         ok "Homebrew: up to date"
 
         log "--- Core components (Corten, Iron, Anvil, Slag) ---"
-        if brew list --formula "akinus/akinus21-forge/corten" &>/dev/null; then
+        if brew list --formula "akinus21/tap/corten" &>/dev/null; then
             ok "Corten: present ($(corten --version 2>/dev/null || echo 'version unknown'))"
         else
             warn "Corten: missing — reinstalling..."
-            brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
-                2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
-            brew_ensure "akinus/akinus21-forge/corten"
+            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+                2>/dev/null || warn "brew: tap akinus21/tap failed"
+            brew_ensure "akinus21/tap/corten"
         fi
         if brew list --formula "iron" &>/dev/null; then
             ok "Iron: present ($(iron --version 2>/dev/null || echo 'version unknown'))"
@@ -343,42 +343,42 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             warn "Iron: missing — reinstalling..."
             brew_ensure "iron"
         fi
-        if brew list --formula "akinus/akinus21-forge/anvil" &>/dev/null; then
+        if brew list --formula "akinus21/tap/anvil" &>/dev/null; then
             ok "Anvil: present ($(anvil --version 2>/dev/null || echo 'version unknown'))"
         else
             warn "Anvil: missing — reinstalling..."
-            brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
-                2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
-            brew_ensure "akinus/akinus21-forge/anvil"
+            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+                2>/dev/null || warn "brew: tap akinus21/tap failed"
+            brew_ensure "akinus21/tap/anvil"
         fi
         # akclip is being renamed to "Slag" — formula name TBD once the
         # rename lands in the tap. Checked under both names so this keeps
         # working through the transition without needing another edit.
-        if brew list --formula "akinus/akinus21-forge/slag" &>/dev/null; then
+        if brew list --formula "akinus21/tap/slag" &>/dev/null; then
             ok "Slag: present ($(slag --version 2>/dev/null || echo 'version unknown'))"
-        elif brew list --formula "akinus/akinus21-forge/akclip" &>/dev/null; then
+        elif brew list --formula "akinus21/tap/akclip" &>/dev/null; then
             ok "akclip: present ($(akclip --version 2>/dev/null || echo 'version unknown')) — formula not yet renamed to slag"
         else
             warn "Slag/akclip: missing — reinstalling..."
-            brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
-                2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
-            brew_ensure "akinus/akinus21-forge/slag" \
-                || brew_ensure "akinus/akinus21-forge/akclip"
+            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+                2>/dev/null || warn "brew: tap akinus21/tap failed"
+            brew_ensure "akinus21/tap/slag" \
+                || brew_ensure "akinus21/tap/akclip"
         fi
 
         log "--- Homebrew (checking all packages) ---"
-        brew tap akinus/akinus21-forge https://github.com/Akinus21/homebrew-akinus21-forge \
-            2>/dev/null || warn "brew: tap akinus/akinus21-forge failed"
+        brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+            2>/dev/null || warn "brew: tap akinus21/tap failed"
             for pkg in lazygit git-delta gh gitleaks; do brew_ensure "$pkg"; done
             for pkg in atuin tmux tldr; do brew_ensure "$pkg"; done
             for pkg in jq yq xh; do brew_ensure "$pkg"; done
             for pkg in trivy grype; do brew_ensure "$pkg"; done
             for pkg in yazi duf dust age; do brew_ensure "$pkg"; done
-            brew_ensure "akinus/akinus21-forge/corten"
+            brew_ensure "akinus21/tap/corten"
             brew_ensure "bitwarden-cli"
             brew_ensure "iron"
-            brew_ensure "akinus/akinus21-forge/anvil"
-            brew_ensure "akinus/akinus21-forge/slag" || brew_ensure "akinus/akinus21-forge/akclip"
+            brew_ensure "akinus21/tap/anvil"
+            brew_ensure "akinus21/tap/slag" || brew_ensure "akinus21/tap/akclip"
 
         log "--- Pake CLI (webpage-to-desktop packager) ---"
         pake_ensure

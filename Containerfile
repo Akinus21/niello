@@ -687,6 +687,25 @@ RUN dnf install -y cargo && \
     cd / && rm -rf /tmp/flux && \
     dnf remove -y cargo || true
 
+# ── Apprentice — native Muse desktop app ─────────────────────
+# The Muse web app in a native GTK4/WebKitGTK window
+# (https://github.com/Akinus21/apprentice): persistent signed-in
+# session, quick chat on Mod+Alt+A, dynamic Noctalia theming via the
+# generated gtk-4.0 theme. Runs resident (--background) as a systemd
+# user service. GTK4/libadwaita/WebKitGTK dev packages are already in
+# the image from the Noctalia/Iron build deps. Desktop entry and icon
+# are installed from the clone so the repo stays the single source.
+RUN dnf install -y cargo && \
+    git clone --depth=1 --branch v0.0.1 \
+    https://github.com/Akinus21/apprentice.git /tmp/apprentice && \
+    cd /tmp/apprentice && \
+    cargo build --release && \
+    install -m 755 target/release/apprentice /usr/local/bin/apprentice && \
+    install -Dm 644 apprentice.desktop /usr/share/applications/apprentice.desktop && \
+    install -Dm 644 apprentice.svg /usr/share/icons/hicolor/scalable/apps/apprentice.svg && \
+    cd / && rm -rf /tmp/apprentice && \
+    dnf remove -y cargo || true
+
 # ── Noctalia config ──────────────────────────────────────────
 # config.toml / wallpaper.toml / user-templates.toml are auto-merged by
 # Noctalia (every *.toml in the config dir, alphabetical).
@@ -839,11 +858,14 @@ RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants \
     ln -sf ../noctalia.service \
         /etc/skel/.config/systemd/user/graphical-session.target.wants/noctalia.service && \
     ln -sf ../flux.service \
-        /etc/skel/.config/systemd/user/graphical-session.target.wants/flux.service
+        /etc/skel/.config/systemd/user/graphical-session.target.wants/flux.service && \
+    ln -sf ../apprentice.service \
+        /etc/skel/.config/systemd/user/graphical-session.target.wants/apprentice.service
 COPY config/systemd/ollama.service /etc/skel/.config/systemd/user/ollama.service
 COPY config/systemd/user/niello-keyring.service /etc/skel/.config/systemd/user/niello-keyring.service
 COPY config/systemd/user/noctalia.service /etc/skel/.config/systemd/user/noctalia.service
 COPY config/systemd/user/flux.service /etc/skel/.config/systemd/user/flux.service
+COPY config/systemd/user/apprentice.service /etc/skel/.config/systemd/user/apprentice.service
 COPY config/cac/cac-setup /etc/skel/.local/bin/cac-setup
 RUN chmod +x /etc/skel/.local/bin/cac-setup
 

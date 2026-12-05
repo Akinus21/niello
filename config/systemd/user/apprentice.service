@@ -1,0 +1,14 @@
+[Unit]
+Description=Apprentice — native Muse desktop app
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+# --background: resident with no window — notifications arrive and
+# quick chat (Mod+Alt+A) is instant. Windows open on the same instance.
+ExecStart=/usr/local/bin/apprentice --background
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

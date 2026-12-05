@@ -79,4 +79,9 @@ binds {
     // Keyboard pointer — the escape hatch for any surface that
     // stays pointer-only (wl-kbptr, built in the Containerfile).
     Mod+Alt+P hotkey-overlay-title="Keyboard Pointer (wl-kbptr)" { spawn "wl-kbptr"; }
+
+    // Apprentice (Muse desktop app): quick-chat window. The app is
+    // single-instance and runs resident via its user service, so this
+    // just raises the compact window on the running instance.
+    Mod+Alt+A hotkey-overlay-title="Apprentice Quick Chat" { spawn "apprentice" "--quick-chat"; }
 }

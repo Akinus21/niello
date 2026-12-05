@@ -729,24 +729,29 @@ COPY config/niello/noctalia-templates/gtk4-theme \
 RUN dnf install -y --skip-broken greetd || true && \
     mkdir -p /etc/greetd
 
-# Create greeter user dirs
+# Create greeter user dirs. The greeter state dir is the standard
+# /var/lib/noctalia-greeter: Noctalia's constrained appearance sync requires
+# that exact location (it ignores NOCTALIA_GREETER_STATE_DIR), so it is not
+# redirected into the greeter home.
 RUN printf 'u greeter - "Greeter" /var/lib/greeter /usr/bin/nologin\nm greeter video\nm greeter input\nm greeter render\n' \
         > /usr/lib/sysusers.d/greeter.conf && \
-    printf 'd /var/lib/greeter 0750 greeter greeter\n' \
+    printf 'd /var/lib/greeter 0750 greeter greeter\nd /var/lib/noctalia-greeter 0750 greeter greeter\n' \
         > /usr/lib/tmpfiles.d/greeter.conf
 
-# Create /var/lib/greeter/noctalia-greeter/ (owned by greeter user)
-RUN mkdir -p /var/lib/greeter/noctalia-greeter && \
-    chown 955:955 /var/lib/greeter/noctalia-greeter && \
-    chmod 0755 /var/lib/greeter/noctalia-greeter
+# Create the standard greeter state dir (owned by greeter user)
+RUN mkdir -p /var/lib/noctalia-greeter && \
+    chown 955:955 /var/lib/noctalia-greeter && \
+    chmod 0750 /var/lib/noctalia-greeter
 
-# greeter.toml with Eldritch + HiDPI (in greeter user's dir)
-RUN printf '[appearance]\n\n[output]\nscale = 1.5\n' > /var/lib/greeter/noctalia-greeter/greeter.toml
+# Declarative greeter config: Purple Haze palette (Synced scheme) + HiDPI.
+# Root-owned and read-only for the greeter by design — greeter.toml is the
+# admin layer and is never rewritten by appearance sync (sync.toml is).
+COPY config/greetd/greeter.toml /var/lib/noctalia-greeter/greeter.toml
 
 # PAM for greetd
 RUN printf 'session required pam_systemd.so\n' >> /etc/pam.d/greetd
 
-# greetd config: use noctalia-greeter-session wrapper with correct state dir
+# greetd config: launch the greeter via the wrapper script (standard state dir)
 RUN printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "/bin/bash /etc/greetd/noctalia-greeter-launch.sh"\nuser = "greeter"\n' > /etc/greetd/config.toml
 
 COPY config/greetd/noctalia-greeter-launch.sh /etc/greetd/noctalia-greeter-launch.sh

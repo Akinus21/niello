@@ -1,0 +1,33 @@
+# Noctalia Greeter — administrator (declarative) configuration.
+# Installed to /var/lib/noctalia-greeter/greeter.toml.
+#
+# greeter.toml always wins over sync.toml and is never rewritten by
+# Noctalia's appearance sync. A complete [appearance.palette] selects
+# the "Synced" scheme declaratively, so the login screen carries the
+# desktop's Purple Haze theme with no runtime sync step. Values are
+# the dark palette from config/noctalia/palettes/Purple Haze.json.
+
+[appearance]
+scheme = "Synced"
+theme_mode = "dark"
+
+[appearance.palette]
+primary = "#A8E000"
+on_primary = "#0C0E00"
+secondary = "#8A4FB0"
+on_secondary = "#F0ECFF"
+tertiary = "#AA7AD0"
+on_tertiary = "#F5EEFF"
+error = "#FF3C4E"
+on_error = "#0b070d"
+surface = "#0b070d"
+on_surface = "#ad9bbb"
+surface_variant = "#241330"
+on_surface_variant = "#9878C0"
+outline = "#8A4FB0"
+shadow = "#0E0814"
+hover = "#301460"
+on_hover = "#ad9bbb"
+
+[output]
+scale = 1.5

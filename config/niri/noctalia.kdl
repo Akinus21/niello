@@ -32,3 +32,51 @@ recent-windows {
         urgent-color "#ff3c4e"
     }
 }
+// ── Noctalia integration (keyboard-first) ─────────────────────
+// Settings is a normal toplevel window in v5, not a layer panel —
+// float it at a fixed, readable size instead of letting it tile.
+window-rule {
+    match app-id="dev.noctalia.Noctalia"
+    open-floating true
+    default-column-width { fixed 1080; }
+    default-window-height { fixed 920; }
+}
+
+binds {
+    // Panels and settings. repeat=false on toggles so holding the
+    // chord doesn't strobe the surface open and closed.
+    Mod+S hotkey-overlay-title="Noctalia Control Center" repeat=false { spawn-sh "noctalia msg panel-toggle control-center"; }
+    Mod+Shift+Comma hotkey-overlay-title="Noctalia Settings" repeat=false { spawn-sh "noctalia msg settings-toggle"; }
+    Alt+Tab { spawn-sh "noctalia msg window-switcher hold"; }
+    Alt+Shift+Tab { spawn-sh "noctalia msg window-switcher hold reverse"; }
+    Mod+Shift+Return hotkey-overlay-title="Noctalia Wallpaper" repeat=false { spawn-sh "noctalia msg panel-toggle wallpaper"; }
+    Mod+Ctrl+Shift+C hotkey-overlay-title="Noctalia Clipboard" repeat=false { spawn-sh "noctalia msg panel-toggle clipboard"; }
+    Mod+Shift+S hotkey-overlay-title="Noctalia Session Menu" repeat=false { spawn-sh "noctalia msg panel-toggle session"; }
+    Mod+Alt+L hotkey-overlay-title="Lock Screen" { spawn-sh "noctalia msg session lock"; }
+
+    // Notifications: history lives in the Control Center
+    // notifications context; the rest are direct IPC actions, so
+    // no panel navigation is needed for them.
+    Mod+N hotkey-overlay-title="Notification History" { spawn-sh "noctalia msg panel-open control-center notifications"; }
+    Mod+Shift+N hotkey-overlay-title="Toggle Do Not Disturb" repeat=false { spawn-sh "noctalia msg notification-dnd-toggle"; }
+    Mod+Ctrl+Space hotkey-overlay-title="Dismiss Notifications" { spawn-sh "noctalia msg notification-clear-active"; }
+    Mod+Shift+Ctrl+Space hotkey-overlay-title="Activate Latest Notification" { spawn-sh "noctalia msg notification-invoke-latest"; }
+
+    // Hardware keys via Noctalia IPC, so the shell stays the single
+    // source of truth for volume/brightness state and OSDs.
+    // allow-when-locked so they keep working on the lock screen.
+    XF86AudioRaiseVolume allow-when-locked=true { spawn-sh "noctalia msg volume-up"; }
+    XF86AudioLowerVolume allow-when-locked=true { spawn-sh "noctalia msg volume-down"; }
+    XF86AudioMute allow-when-locked=true { spawn-sh "noctalia msg volume-mute"; }
+    XF86AudioMicMute allow-when-locked=true { spawn-sh "noctalia msg mic-mute"; }
+    XF86MonBrightnessUp allow-when-locked=true { spawn-sh "noctalia msg brightness-up"; }
+    XF86MonBrightnessDown allow-when-locked=true { spawn-sh "noctalia msg brightness-down"; }
+    XF86AudioPlay { spawn-sh "noctalia msg media play"; }
+    XF86AudioPause { spawn-sh "noctalia msg media pause"; }
+    XF86AudioNext { spawn-sh "noctalia msg media next"; }
+    XF86AudioPrev { spawn-sh "noctalia msg media previous"; }
+
+    // Keyboard pointer — the escape hatch for any surface that
+    // stays pointer-only (wl-kbptr, built in the Containerfile).
+    Mod+Alt+P hotkey-overlay-title="Keyboard Pointer (wl-kbptr)" { spawn "wl-kbptr"; }
+}

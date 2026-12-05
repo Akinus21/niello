@@ -2,3 +2,42 @@
 mode           = "dark"
 source         = "custom"
 custom_palette = "Purple Haze"
+
+# ── Keyboard-first shell behaviour ───────────────────────────
+# Noctalia's in-surface key model, set explicitly so it never
+# depends on defaults being discovered:
+#   Tab        switches sidebar <-> content pane (does NOT cycle
+#              controls — this is not the Qt focus model)
+#   Arrows     move between controls inside the active pane
+#   Enter      activates the focused control
+#   Left/Right adjust (slider nudge, value step)
+#   Esc        closes the popup/panel
+#   Ctrl+Tab   cycles Control Center tabs / launcher categories
+# Only ctrl/shift/alt modifiers are allowed in [keybinds] — Super
+# belongs to the compositor and is a parse error here.
+[keybinds]
+validate          = ["return", "kp_enter"]
+cancel            = ["escape"]
+left              = ["left"]
+right             = ["right"]
+up                = ["up"]
+down              = ["down"]
+tab_next          = ["tab"]
+tab_previous      = ["shift+tab", "iso_left_tab"]
+category_next     = ["ctrl+tab"]
+category_previous = ["ctrl+shift+iso_left_tab"]
+copy              = ["ctrl+c"]
+save              = ["ctrl+s"]
+select_all        = ["ctrl+a"]
+delete            = ["del"]
+
+[shell]
+# Typing in Niri's overview opens the launcher with that query, and
+# launching an app closes the overview — a fully keyboard-led flow.
+niri_overview_type_to_launch_enabled  = true
+niri_overview_close_on_launch_enabled = true
+
+[shell.launcher]
+# The launcher is keyboard-only: pointer hover/click/scroll are
+# ignored (clicking outside still closes it).
+ignore_mouse = true

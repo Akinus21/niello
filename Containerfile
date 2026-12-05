@@ -671,6 +671,22 @@ RUN git clone --depth=1 --branch v0.4.1 \
     rm -rf /tmp/wl-kbptr || \
     { rm -rf /tmp/wl-kbptr; echo "WARNING: wl-kbptr build failed - keyboard pointer will be unavailable"; }
 
+# ── Flux — MCP server for AI administration ──────────────────
+# Lets an AI assistant administer the running desktop for the user
+# (https://github.com/Akinus21/flux): runs as a systemd user service,
+# never holds root — elevation goes through polkit, so the user is
+# asked on their own desktop. Pinned tag, built with a temporary
+# cargo install (same pattern as xremap above); gcc-c++ for the
+# linker is already present from the noctalia build deps.
+RUN dnf install -y cargo && \
+    git clone --depth=1 --branch v0.1.0 \
+    https://github.com/Akinus21/flux.git /tmp/flux && \
+    cd /tmp/flux && \
+    cargo build --release && \
+    install -m 755 target/release/flux /usr/local/bin/flux && \
+    cd / && rm -rf /tmp/flux && \
+    dnf remove -y cargo || true
+
 # ── Noctalia config ──────────────────────────────────────────
 # config.toml / wallpaper.toml / user-templates.toml are auto-merged by
 # Noctalia (every *.toml in the config dir, alphabetical).
@@ -816,10 +832,13 @@ RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants \
     ln -sf ../niello-init.timer \
         /etc/skel/.config/systemd/user/timers.target.wants/niello-init.timer && \
     ln -sf ../noctalia.service \
-        /etc/skel/.config/systemd/user/graphical-session.target.wants/noctalia.service
+        /etc/skel/.config/systemd/user/graphical-session.target.wants/noctalia.service && \
+    ln -sf ../flux.service \
+        /etc/skel/.config/systemd/user/graphical-session.target.wants/flux.service
 COPY config/systemd/ollama.service /etc/skel/.config/systemd/user/ollama.service
 COPY config/systemd/user/niello-keyring.service /etc/skel/.config/systemd/user/niello-keyring.service
 COPY config/systemd/user/noctalia.service /etc/skel/.config/systemd/user/noctalia.service
+COPY config/systemd/user/flux.service /etc/skel/.config/systemd/user/flux.service
 COPY config/cac/cac-setup /etc/skel/.local/bin/cac-setup
 RUN chmod +x /etc/skel/.local/bin/cac-setup
 

@@ -1,0 +1,17 @@
+[Unit]
+Description=Flux — MCP server for AI administration of this desktop
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/local/bin/flux
+Restart=on-failure
+RestartSec=3
+# To let an AI assistant on another machine connect, bind Flux to
+# this machine's Tailscale address instead of localhost only:
+# Environment=FLUX_BIND=100.x.y.z:8377
+# The access token is generated on first run — see
+# ~/.local/state/flux/token (treat it like an SSH key).
+
+[Install]
+WantedBy=graphical-session.target

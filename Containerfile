@@ -347,7 +347,16 @@ RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.
     org.gnome.TextEditor \
     org.gnome.Totem \
     io.github.flattool.Warehouse \
-    org.gnome.Weather
+    org.gnome.Weather \
+    com.visualstudio.code \
+    com.github.tchx84.Flatseal \
+    org.gnome.Loupe \
+    org.gnome.Papers \
+    org.gnome.FileRoller \
+    com.ranfdev.DistroShelf \
+    org.gnome.DejaDup \
+    com.spotify.Client \
+    org.equicord.equibop
 
 # ══════════════════════════════════════════════════════════════
 # DISTROBOX — podman-backed container tool + host command/app export.

@@ -375,6 +375,9 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             for pkg in jq yq xh; do brew_ensure "$pkg"; done
             for pkg in trivy grype; do brew_ensure "$pkg"; done
             for pkg in yazi duf dust age; do brew_ensure "$pkg"; done
+            for pkg in zsh starship chezmoi direnv mise; do brew_ensure "$pkg"; done
+            for pkg in neovim eza fd bat zoxide; do brew_ensure "$pkg"; done
+            for pkg in trash-cli ugrep dysk podman-tui openconnect; do brew_ensure "$pkg"; done
             brew_ensure "akinus21/tap/corten"
             brew_ensure "bitwarden-cli"
             brew_ensure "iron"

@@ -623,7 +623,10 @@ RUN dnf install -y --skip-broken \
 # ── Clone + build noctalia (the shell itself, v5, native C++/OpenGL ES —
 # no Quickshell/Qt involved, hence the Terra noctalia-shell package above
 # not applying). Built via `just` per BUILDING.md, installs to /usr/local.
-RUN git clone --depth=1 \
+# Pinned to a release tag (not floating HEAD) so the shipped build is a
+# known version — the [keybinds]/IPC surface in config/noctalia and
+# config/niri is written against the v5.5-v5.6 docs. Bump deliberately.
+RUN git clone --depth=1 --branch v5.6.0 \
     https://github.com/noctalia-dev/noctalia.git \
     /tmp/noctalia && \
     cd /tmp/noctalia && \
@@ -649,6 +652,25 @@ RUN dnf install -y --skip-broken \
     libical \
     jemalloc || true
 
+# ── wl-kbptr — keyboard-driven pointer ───────────────────────
+# The escape hatch for any surface (Noctalia or third-party) that
+# stays pointer-only: Niri has no built-in keyboard pointer, it can
+# only spawn a tool like this. Bound to Mod+Alt+P in
+# config/niri/noctalia.kdl. Pinned upstream tag; build deps (meson,
+# wayland-devel, wayland-protocols-devel, libxkbcommon-devel) are
+# already in the image from the noctalia build. This is an add-on,
+# not a hard requirement — a build failure warns instead of taking
+# the whole image down.
+RUN git clone --depth=1 --branch v0.4.1 \
+    https://github.com/moverest/wl-kbptr.git \
+    /tmp/wl-kbptr && \
+    cd /tmp/wl-kbptr && \
+    meson setup build --prefix=/usr && \
+    ninja -C build && \
+    ninja -C build install && \
+    rm -rf /tmp/wl-kbptr || \
+    { rm -rf /tmp/wl-kbptr; echo "WARNING: wl-kbptr build failed - keyboard pointer will be unavailable"; }
+
 # ── Noctalia config ──────────────────────────────────────────
 # config.toml / wallpaper.toml / user-templates.toml are auto-merged by
 # Noctalia (every *.toml in the config dir, alphabetical).
@@ -663,7 +685,7 @@ RUN mkdir -p /etc/skel/.config/noctalia /etc/skel/.cache/noctalia
 COPY config/noctalia/ /etc/skel/.config/noctalia/
 
 # ── Niello Noctalia templates ────────────────────────────────
-# Clones akinus/noctalia-templates (forge.akinus21.com) into
+# Clones Akinus21/noctalia-templates (github.com) into
 # ~/.config/niello/noctalia-templates at build time. This is the
 # reproducible pattern for baking templates into Niello going
 # forward: this clone provides the raw <id>/template.toml +
@@ -676,11 +698,11 @@ COPY config/noctalia/ /etc/skel/.config/noctalia/
 # Fixed at whatever commit is HEAD at image build time; use
 # `bootc upgrade` (which rebuilds the image) to pick up template
 # updates, rather than a runtime git pull.
-RUN git clone --depth=1 https://forge.akinus21.com/akinus/noctalia-templates.git \
+RUN git clone --depth=1 https://github.com/Akinus21/noctalia-templates.git \
     /etc/skel/.config/niello/noctalia-templates && \
     rm -rf /etc/skel/.config/niello/noctalia-templates/.git
 # Overlay GTK3/4 theme templates (gtk3-theme/, gtk4-theme/) not yet in
-# the Forgejo repo — copy from the local source tree. Once those land
+# the upstream repo — copy from the local source tree. Once those land
 # upstream, this COPY can be removed.
 COPY config/niello/noctalia-templates/gtk3-theme \
      /etc/skel/.config/niello/noctalia-templates/gtk3-theme

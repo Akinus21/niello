@@ -317,7 +317,6 @@ RUN systemctl enable niello-flatpak-setup 2>/dev/null || true
 RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo && \
     flatpak install -y --system flathub \
     io.github.kolunmi.Bazaar \
-    com.bitwarden.desktop \
     org.gnome.Calculator \
     org.gnome.Calendar \
     org.gnome.Snapshot \

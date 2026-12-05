@@ -379,7 +379,6 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             for pkg in neovim eza fd bat zoxide; do brew_ensure "$pkg"; done
             for pkg in trash-cli ugrep dysk podman-tui openconnect; do brew_ensure "$pkg"; done
             brew_ensure "akinus21/tap/corten"
-            brew_ensure "bitwarden-cli"
             brew_ensure "iron"
             brew_ensure "akinus21/tap/anvil"
             brew_ensure "akinus21/tap/slag" || brew_ensure "akinus21/tap/akclip"
@@ -514,15 +513,6 @@ IRONEOF
     ok "Flatpak: up to date"
 
     log "--- Flatpak (checking all packages) ---"
-        if ! flatpak list --user --app 2>/dev/null | grep -q "com.bitwarden.desktop"; then
-            log "Installing Bitwarden..."
-            flatpak install --user -y flathub com.bitwarden.desktop 2>&1 \
-                && ok "Bitwarden installed" \
-                || warn "Bitwarden install failed"
-        else
-            ok "Bitwarden present"
-        fi
-
         if ! flatpak list --user --app 2>/dev/null | grep -q "org.onlyoffice.desktopeditors"; then
             log "Installing OnlyOffice..."
             flatpak install --user -y flathub org.onlyoffice.desktopeditors 2>&1 \
@@ -580,13 +570,6 @@ IRONEOF
 
     if [[ -x /etc/profile.d/niello-defaults.sh ]]; then
         bash /etc/profile.d/niello-defaults.sh
-    fi
-
-    log "--- Bitwarden CLI (bw) ---"
-    if ! command -v bw &>/dev/null; then
-        warn "bw: not found — install with: brew install bitwarden-cli"
-    else
-        ok "bw: present"
     fi
 
     if [[ -f /etc/niello-gaming ]]; then
@@ -861,7 +844,7 @@ with open('$SETTINGS_FILE', 'w') as f:
     log "--- Noctalia plugins ---"
     local PLUGINS_DIR="$HOME/.config/noctalia/plugins"
     local PLUGINS_REPO="https://github.com/Akinus21/noctalia-plugins.git"
-    local DEFAULT_PLUGINS=("niri-keybinds" "linkding" "bitwarden" "akspraypaint-provider")
+    local DEFAULT_PLUGINS=("niri-keybinds" "linkding" "akspraypaint-provider")
     mkdir -p "$PLUGINS_DIR"
 
     if is_installed "noctalia-plugins" && [[ "$FORCE_INSTALL" != "true" ]]; then

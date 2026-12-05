@@ -65,8 +65,8 @@ Niello's own projects are named for metals, alloys, and metalworking — niello 
 | [Flux](https://github.com/Akinus21/flux) | An MCP server that lets an AI assistant administer the desktop: run commands, manage services, read logs, take screenshots, and drive the GUI — with elevation only ever through polkit, on the machine, with the user present. |
 | [Apprentice](https://github.com/Akinus21/apprentice) | A native Linux desktop client for Muse (GTK4 + WebKitGTK), with a resident background mode and a quick-chat window. Its chrome follows the system theme live. |
 | [Slag](https://github.com/Akinus21/slag) | Clipboard over OSC 52 — copy and paste seamlessly across terminals, tmux, and SSH sessions. |
-| Anvil | A Rust toolkit with a Rhai plugin system, including the pieces Niello's automation is built from. |
-| AKSprayPaint | Wallpaper-driven theming: extracts a palette from the current wallpaper with matugen and feeds it to Noctalia, with a Noctalia plugin for control from the panel. |
+| [Anvil](https://github.com/Akinus21/Anvil) | A Rust toolkit with a Rhai plugin system, including the pieces Niello's automation is built from. |
+| AKSprayPaint | Takes the active color palette from Noctalia and recolors the current wallpaper to match it, with a Noctalia plugin for control from the panel. |
 
 ## Under the hood
 

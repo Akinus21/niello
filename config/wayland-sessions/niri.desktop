@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=niri
 Comment=nicer ion-related evictions — scrollable tiling WM for Wayland
-Exec=niri
+Exec=niri-session
 Type=WaylandSession
 DesktopNames=niri

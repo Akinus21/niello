@@ -366,6 +366,14 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             brew_ensure "akinus21/tap/slag" \
                 || brew_ensure "akinus21/tap/akclip"
         fi
+        if brew list --formula "akinus21/tap/patina" &>/dev/null; then
+            ok "Patina: present"
+        else
+            warn "Patina: missing — reinstalling..."
+            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+                2>/dev/null || warn "brew: tap akinus21/tap failed"
+            brew_ensure "akinus21/tap/patina"
+        fi
 
         log "--- Homebrew (checking all packages) ---"
         brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
@@ -382,6 +390,7 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
             brew_ensure "iron"
             brew_ensure "akinus21/tap/anvil"
             brew_ensure "akinus21/tap/slag" || brew_ensure "akinus21/tap/akclip"
+            brew_ensure "akinus21/tap/patina"
 
         log "--- Pake CLI (webpage-to-desktop packager) ---"
         pake_ensure
@@ -419,6 +428,30 @@ IRONEOF
             else
                 warn "Iron: binary not found — check brew install"
             fi
+        log "--- Patina desktop ---"
+        # The patina formula ships a desktop entry under brew's share dir,
+        # which launchers do not scan. Mirror it into the user's
+        # applications dir (and refresh it whenever the formula's copy
+        # changes) so Patina appears in the Noctalia launcher.
+        local PATINA_DESKTOP_SRC=""
+        for p in "$HOME/.linuxbrew/share/applications/patina.desktop" "/home/linuxbrew/.linuxbrew/share/applications/patina.desktop"; do
+            [[ -f "$p" ]] && { PATINA_DESKTOP_SRC="$p"; break; }
+        done
+        local PATINA_DESKTOP="$HOME/.local/share/applications/patina.desktop"
+        if [[ -n "$PATINA_DESKTOP_SRC" ]]; then
+            if [[ ! -f "$PATINA_DESKTOP" ]] || ! cmp -s "$PATINA_DESKTOP_SRC" "$PATINA_DESKTOP"; then
+                mkdir -p "$(dirname "$PATINA_DESKTOP")"
+                cp "$PATINA_DESKTOP_SRC" "$PATINA_DESKTOP" \
+                    && ok "Patina: desktop entry installed" \
+                    || warn "Patina: desktop entry install failed"
+                command -v update-desktop-database >/dev/null 2>&1 && \
+                    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+            else
+                ok "Patina: desktop entry (current)"
+            fi
+        else
+            warn "Patina: desktop entry not found in brew share — check brew install"
+        fi
             brew_ensure "font-meslo-lg-nerd-font" --cask
             brew_ensure "aktools"
 

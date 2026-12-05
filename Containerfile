@@ -125,6 +125,19 @@ RUN dnf install -y \
 # packaging changes.
 RUN systemctl enable earlyoom
 
+# tailscale — mesh VPN (WireGuard-based). This is Victoria's network
+# path into the machine: Flux binds the host's Tailscale IP, since the
+# desktop sits behind Starlink CGNAT with no public inbound route.
+# Baked into the image rather than layered or dropped in /usr/local
+# (read-only on this image): the daemon is base infrastructure.
+# Installed from Tailscale's official Fedora repo; the unit is
+# enabled here following the earlyoom pattern above. Sign-in state
+# lives in /var/lib/tailscale, which persists across image updates.
+RUN curl -fsSL https://pkgs.tailscale.com/stable/fedora/tailscale.repo \
+        -o /etc/yum.repos.d/tailscale.repo && \
+    dnf install -y tailscale && \
+    systemctl enable tailscaled
+
 # ananicy-cpp — auto-renices/ionices known CPU-hog processes (browsers,
 # Electron apps, compilers, etc.) using rule sets, so a single runaway
 # process doesn't peg a core and starve the rest of the (already

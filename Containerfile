@@ -70,6 +70,13 @@ RUN dnf install -y chrony && \
 RUN dnf install -y firewalld && \
     systemctl enable firewalld
 
+# tailscale0 belongs in the trusted zone. The tailnet is Gabriel's own
+# machines; while the interface sat in the default public zone, services
+# bound to the Tailscale IP (Flux on 8377) were unreachable from the
+# tailnet — found Dec 5, 2026 while wiring Flux up, fixed by hand on
+# the running system, baked in here so it is never a manual step again.
+RUN firewall-offline-cmd --zone=trusted --add-interface=tailscale0
+
 # systemd-remount-fs.service — masked. On bootc/composefs roots, "/" is an
 # overlay mount that doesn't support in-place remount (fsconfig() fails
 # with "No changes allowed in reconfigure"). This unit tries to remount

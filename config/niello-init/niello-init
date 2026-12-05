@@ -826,8 +826,8 @@ with open('$SETTINGS_FILE', 'w') as f:
     fi
 
     log "--- Noctalia wallpaper ---"
-    local WALLPAPER_SRC="/etc/skel/.config/noctalia/noctalia_purple_haze.png"
-    local WALLPAPER_DEST="$HOME/.config/noctalia/wallpapers/noctalia_purple_haze.png"
+    local WALLPAPER_SRC="/etc/skel/.config/noctalia/niello-wallpaper.png"
+    local WALLPAPER_DEST="$HOME/.config/noctalia/wallpapers/niello-wallpaper.png"
     mkdir -p "$(dirname "$WALLPAPER_DEST")"
     if [[ -f "$WALLPAPER_SRC" ]]; then
         if [[ ! -f "$WALLPAPER_DEST" ]] || ! cmp -s "$WALLPAPER_SRC" "$WALLPAPER_DEST"; then

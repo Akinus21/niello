@@ -251,6 +251,9 @@ RUN echo 'iwlwifi' >> /etc/modules-load.d/niello-networking.conf && \
 RUN dnf install -y --skip-broken \
     zenity \
     plymouth \
+    plymouth-plugin-two-step \
+    plymouth-plugin-label \
+    plymouth-theme-spinner \
     ModemManager \
     NetworkManager-bluetooth \
     NetworkManager-wifi \
@@ -968,6 +971,17 @@ RUN if [ "$GAMING" = "true" ]; then \
 
 # ── Copy udiskie user service ──────────────────────────────────────
 COPY config/systemd/user/niello-udiskie.service /etc/systemd/user/
+
+# ── Niello Plymouth theme ──────────────────────────────────────────
+# Custom two-step theme: the Niello signet emblem (watermark.png) on the
+# Purple Haze background, replacing the stock spinner/Bluefin-style boot
+# logo. The initramfs is regenerated so the theme is actually embedded;
+# without this step the prebuilt initramfs keeps the old theme.
+COPY config/plymouth/niello/ /usr/share/plymouth/themes/niello/
+RUN plymouth-set-default-theme niello && \
+    kver="$(ls /usr/lib/modules | head -n1)" && \
+    dracut --no-hostonly --reproducible --force --add ostree \
+      "/usr/lib/modules/${kver}/initramfs.img" "${kver}"
 
 # ══════════════════════════════════════════════════════════════
 # SELINUX RELABEL — files placed via curl/install (firmware, yazi, ya,

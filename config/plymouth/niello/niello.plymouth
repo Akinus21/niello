@@ -1,0 +1,23 @@
+[Plymouth Theme]
+Name=Niello
+Description=Niello boot splash: the Niello signet emblem on Purple Haze black.
+ModuleName=two-step
+
+[two-step]
+Font=Cantarell 12
+TitleFont=Cantarell Light 30
+ImageDir=/usr/share/plymouth/themes/niello
+DialogueHorizontalAlignment=.5
+DialogueVerticalAlignment=.382
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.382
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.5
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x0C070D
+BackgroundEndColor=0x0C070D
+ProgressBarBackgroundColor=0x2A1B33
+ProgressBarForegroundColor=0xA8E000
+DialogClearsFirmwareBackground=true
+MessageBelowAnimation=true

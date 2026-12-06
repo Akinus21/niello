@@ -975,6 +975,29 @@ with open('$SETTINGS_FILE', 'w') as f:
                         && ok "Noctalia: wallpaper set active" \
                         || warn "Noctalia: wallpaper-set failed"
                 fi
+                # Propagate the new default to the greeter so the login
+                # screen matches the desktop. This runs at login,
+                # possibly before Noctalia is accepting IPC, so retry
+                # briefly; non-fatal either way. Inside the user
+                # session WAYLAND_DISPLAY is normally set — fall back
+                # to the conventional wayland-1 socket name when it
+                # isn't, or noctalia msg cannot find the compositor.
+                if command -v noctalia >/dev/null 2>&1; then
+                    local GREETER_SYNCED=""
+                    local try
+                    for try in 1 2 3 4 5; do
+                        if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" noctalia msg greeter-sync >/dev/null 2>&1; then
+                            GREETER_SYNCED=1
+                            break
+                        fi
+                        [[ "$try" -lt 5 ]] && sleep 2
+                    done
+                    if [[ -n "$GREETER_SYNCED" ]]; then
+                        ok "Noctalia: greeter synced to new wallpaper"
+                    else
+                        warn "Noctalia: greeter-sync failed (non-fatal)"
+                    fi
+                fi
             else
                 warn "Noctalia: wallpaper install failed"
             fi

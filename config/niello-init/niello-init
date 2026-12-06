@@ -411,7 +411,7 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
                     cat > "$IRON_DESKTOP" << 'IRONEOF'
 [Desktop Entry]
 Name=Iron
-Comment=Chromium-based browser
+Comment=Keyboard-driven browser with vim keybinds
 Exec=iron %U
 Icon=iron
 Terminal=false

@@ -309,6 +309,14 @@ RUN chmod +x /etc/profile.d/xdg-portal-path.sh
 RUN dnf install -y flatpak
 
 COPY config/systemd/niello-flatpak-setup.service /etc/systemd/system/niello-flatpak-setup.service
+# Noctalia spawns launcher apps with its own environment. environment.d
+# cannot fix its PATH: systemd only applies environment.d values that
+# are not already set, and the user manager always inherits a PATH —
+# so 90-linuxbrew.conf's PATH is silently ignored (FILETAGGER_* etc.
+# apply because nothing pre-sets them). Without the brew prefix,
+# launcher activations of brew-installed apps (iron, patina) fail with
+# "No such file or directory". Give the unit the full PATH directly.
+COPY config/systemd/noctalia-path.conf /usr/lib/systemd/user/noctalia.service.d/path.conf
 RUN systemctl enable niello-flatpak-setup 2>/dev/null || true
 
 # ══════════════════════════════════════════════════════════════

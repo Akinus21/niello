@@ -567,6 +567,20 @@ IRONEOF
             ok "OnlyOffice present"
         fi
 
+    log "--- Flatpak (Spotify) ---"
+    # Spotify lives here, not in the image: its flatpak's apply_extra
+    # script needs bubblewrap user namespaces, which the image build
+    # cannot provide (baking it in broke every build after 1200f30).
+    # Per-user install in a real session works fine.
+        if ! flatpak list --user --app 2>/dev/null | grep -q "com.spotify.Client"; then
+            log "Installing Spotify..."
+            flatpak install --user -y flathub com.spotify.Client 2>&1 \
+                && ok "Spotify installed" \
+                || warn "Spotify install failed"
+        else
+            ok "Spotify present"
+        fi
+
     log "--- XDG Desktop Portal ---"
     # xdg-desktop-portal runs as a user service (no system service on Fedora).
     # Required for file pickers in browsers/Electron apps and Flatpak sandboxing.

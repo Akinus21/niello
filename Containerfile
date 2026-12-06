@@ -357,8 +357,14 @@ RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.
     org.gnome.FileRoller \
     com.ranfdev.DistroShelf \
     org.gnome.DejaDup \
-    com.spotify.Client \
     org.equicord.equibop
+# NOTE: com.spotify.Client is deliberately NOT baked in here. Its
+# flatpak delivers the app via an apply_extra script that runs in a
+# bubblewrap sandbox, and bwrap cannot create user namespaces inside
+# the image build — the install fails and takes the whole build with
+# it (this broke every build from 1200f30 until it was moved out).
+# niello-init installs Spotify per-user on first login instead,
+# where the sandbox works.
 
 # ══════════════════════════════════════════════════════════════
 # DISTROBOX — podman-backed container tool + host command/app export.

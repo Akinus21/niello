@@ -567,19 +567,26 @@ IRONEOF
             ok "OnlyOffice present"
         fi
 
-    log "--- Flatpak (Spotify) ---"
-    # Spotify lives here, not in the image: its flatpak's apply_extra
-    # script needs bubblewrap user namespaces, which the image build
-    # cannot provide (baking it in broke every build after 1200f30).
-    # Per-user install in a real session works fine.
-        if ! flatpak list --user --app 2>/dev/null | grep -q "com.spotify.Client"; then
-            log "Installing Spotify..."
-            flatpak install --user -y flathub com.spotify.Client 2>&1 \
-                && ok "Spotify installed" \
-                || warn "Spotify install failed"
-        else
-            ok "Spotify present"
-        fi
+    log "--- Flatpak (extra-data apps) ---"
+    # Extra-data flatpaks (their payload arrives via an apply_extra
+    # script) live here, not in the image: apply_extra needs
+    # bubblewrap user namespaces, which the image build cannot
+    # provide (baking them in broke every build after 1200f30).
+    # Per-user installs in a real session work fine.
+        EXTRA_DATA_FLATPAKS=(
+            "com.spotify.Client"
+            "com.visualstudio.code"
+        )
+        for fp in "${EXTRA_DATA_FLATPAKS[@]}"; do
+            if ! flatpak list --user --app 2>/dev/null | grep -q "$fp"; then
+                log "Installing $fp..."
+                flatpak install --user -y flathub "$fp" 2>&1 \
+                    && ok "$fp installed" \
+                    || warn "$fp install failed"
+            else
+                ok "$fp present"
+            fi
+        done
 
     log "--- XDG Desktop Portal ---"
     # xdg-desktop-portal runs as a user service (no system service on Fedora).

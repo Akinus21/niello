@@ -350,7 +350,6 @@ RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.
     org.gnome.Totem \
     io.github.flattool.Warehouse \
     org.gnome.Weather \
-    com.visualstudio.code \
     com.github.tchx84.Flatseal \
     org.gnome.Loupe \
     org.gnome.Papers \
@@ -358,13 +357,14 @@ RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.
     com.ranfdev.DistroShelf \
     org.gnome.DejaDup \
     org.equicord.equibop
-# NOTE: com.spotify.Client is deliberately NOT baked in here. Its
-# flatpak delivers the app via an apply_extra script that runs in a
-# bubblewrap sandbox, and bwrap cannot create user namespaces inside
-# the image build — the install fails and takes the whole build with
-# it (this broke every build from 1200f30 until it was moved out).
-# niello-init installs Spotify per-user on first login instead,
-# where the sandbox works.
+# NOTE: "extra-data" flatpaks are deliberately NOT baked in here.
+# Apps like com.spotify.Client and com.visualstudio.code deliver
+# their payload via an apply_extra script that runs in a bubblewrap
+# sandbox, and bwrap cannot create user namespaces inside the image
+# build — the install fails and takes the whole build with it (this
+# broke every build from 1200f30 until they were moved out).
+# niello-init installs extra-data apps per-user on first login
+# instead, where the sandbox works. Do not add one back here.
 
 # ══════════════════════════════════════════════════════════════
 # DISTROBOX — podman-backed container tool + host command/app export.

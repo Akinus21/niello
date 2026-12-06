@@ -1003,6 +1003,43 @@ RUN if [ "$GAMING" = "true" ]; then \
         fi; \
     fi
 
+# ── Microsoft Surface (conditional) ─────────────────────────
+# SURFACE=true swaps the stock Fedora kernel for the linux-surface
+# kernel and adds the userspace pieces for touch and pen: iptsd (the
+# Intel Precise Touch / Touch Host Controller daemon) and
+# libwacom-surface. Only the surface kernel ships in this variant —
+# the stock kernel packages are removed so /usr/lib/modules holds
+# exactly one kernel and neither the bootloader nor the dracut step
+# below can pick the wrong one. This block must stay ABOVE the
+# Plymouth/dracut step, which builds the initramfs for whatever
+# kernel remains in /usr/lib/modules.
+# Touch modules: the F44 surface kernel ships ipts.ko, ithc.ko,
+# i2c-hid*.ko and hid-multitouch.ko (verified in the repo metadata).
+# Gabriel's Surface Pro 9 talks to its PixelSense panel through ITHC,
+# not legacy IPTS. The dracut invocation below is --no-hostonly (a
+# generic initramfs with all modules included) and no dracut config
+# in this image omits drivers, so the touch modules are embedded
+# without an explicit add_drivers list.
+# iptsd needs no systemctl enable: its package's udev rules
+# (50-iptsd.rules) match the touch hidraw device and pull in
+# iptsd@<device>.service via SYSTEMD_WANTS — that mechanism ships
+# with the package and works unchanged in a bootc image.
+# surface-secureboot ships the linux-surface signing cert
+# (/usr/share/surface-secureboot/surface.cer). The surface kernel is
+# signed with the project key, not Fedora's, so on a Secure Boot
+# machine the cert has to be enrolled once with mokutil before this
+# kernel will boot — enrollment writes to firmware NVRAM, which no
+# image build can do on the device's behalf.
+ARG SURFACE=false
+RUN if [ "$SURFACE" = "true" ]; then \
+        echo "SURFACE=true — installing linux-surface kernel..."; \
+        curl -fsSL https://pkg.surfacelinux.com/fedora/linux-surface.repo -o /etc/yum.repos.d/linux-surface.repo && \
+        dnf install -y --allowerasing kernel-surface iptsd libwacom-surface surface-secureboot && \
+        dnf remove -y $(rpm -qa | grep -E '^kernel(-core|-modules|-modules-core|-modules-extra)?$') && \
+        test "$(ls /usr/lib/modules | wc -l)" = "1" && \
+        ls /usr/lib/modules | grep -q surface; \
+    fi
+
 # Corten is installed at first login via niello-init (brew_ensure "corten"),
 # not baked into the image — Homebrew categorically refuses to run as root,
 # and building it here duplicates what niello-init already does as the

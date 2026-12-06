@@ -532,6 +532,9 @@ RUN printf 'export NSS_USE_SHARED_DB=1\nexport PKCS11_MODULE=/usr/lib64/opensc-p
     chmod +x /etc/profile.d/niello-cac.sh
 
 # ── Shell Tooling + Python ───────────────────────────────────
+# No starship here: niello-init installs it via Homebrew, and the
+# F44 mirrors lost starship-1.27.0-3.fc44 on 2026-12-06 (two image
+# builds failed with "All mirrors were tried" on that one RPM).
 RUN dnf install -y \
     fzf \
     eza \
@@ -551,7 +554,6 @@ RUN dnf install -y \
     pnpm \
     dust \
     procs \
-    starship \
     uutils-coreutils \
     vim-common
 

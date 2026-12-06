@@ -452,6 +452,18 @@ IRONEOF
         else
             warn "Patina: desktop entry not found in brew share — check brew install"
         fi
+        # Make Patina the default folder handler — its desktop entry
+        # declares MimeType=inode/directory. Idempotent: only touch
+        # the association when it doesn't already point at Patina.
+        if [[ -f "$PATINA_DESKTOP" ]] && command -v xdg-mime >/dev/null 2>&1; then
+            if [[ "$(xdg-mime query default inode/directory 2>/dev/null)" != "patina.desktop" ]]; then
+                xdg-mime default patina.desktop inode/directory \
+                    && ok "Patina: default folder handler set" \
+                    || warn "Patina: could not set default folder handler"
+            else
+                ok "Patina: default folder handler (current)"
+            fi
+        fi
             brew_ensure "font-meslo-lg-nerd-font" --cask
             brew_ensure "aktools"
 

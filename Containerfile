@@ -1011,19 +1011,33 @@ RUN if [ "$GAMING" = "true" ]; then \
 # ── Copy udiskie user service ──────────────────────────────────────
 COPY config/systemd/user/niello-udiskie.service /etc/systemd/user/
 
-# ── Niello Plymouth theme ──────────────────────────────────────────
-# Custom two-step theme: the Niello signet emblem (watermark.png) on the
-# Purple Haze background, replacing the stock spinner/Bluefin-style boot
-# logo. The initramfs is regenerated so the theme is actually embedded;
-# without this step the prebuilt initramfs keeps the old theme.
+# ── Plymouth boot splash ───────────────────────────────────────────
+# Bluefin's approach: keep Fedora's stock splash and only replace the
+# watermark image. bgrt and spinner are the same two-step theme with
+# the same assets (bgrt.plymouth points ImageDir at the spinner dir);
+# bgrt is Fedora's default and the variant that keeps the firmware
+# (ACPI BGRT) logo on screen, with the theme's watermark.png shown
+# below it — ublue's branding package ships nothing more than a
+# watermark.png dropped into the spinner theme dir. The emblem here is
+# circular-cropped with transparent corners so it sits cleanly as a
+# watermark instead of a dark square tile. The initramfs is
+# regenerated so the theme is actually embedded; without this step the
+# prebuilt initramfs keeps the old theme.
+# The custom niello two-step theme (config/plymouth/niello) never
+# rendered on the target machine — plymouth fell back to the text
+# splash even with label-pango.so and its full pango stack present in
+# the initramfs (verified by lsinitrd on the booted 44.20261206.0
+# image) — so its files stay installed but it is no longer the
+# selected default.
 COPY config/plymouth/niello/ /usr/share/plymouth/themes/niello/
+COPY config/plymouth/spinner/watermark.png /usr/share/plymouth/themes/spinner/watermark.png
 # --install label-pango.so: dracut's plymouth module bundles only the
 # freetype label plugin, but plymouth (24.x) loads label-pango for the
 # two-step theme's fonts — without it in the initramfs, two-step aborts
 # and plymouth silently falls back to the text splash (diagnosed via a
 # plymouth.debug boot, 2026-12-06: "Could not load module
 # label-pango.so" → "Could not start default splash screen").
-RUN plymouth-set-default-theme niello && \
+RUN plymouth-set-default-theme bgrt && \
     kver="$(ls /usr/lib/modules | head -n1)" && \
     dracut --no-hostonly --reproducible --force --add ostree \
       --install "/usr/lib64/plymouth/label-pango.so" \

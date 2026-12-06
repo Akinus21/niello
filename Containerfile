@@ -1035,7 +1035,7 @@ RUN if [ "$SURFACE" = "true" ]; then \
         echo "SURFACE=true — installing linux-surface kernel..."; \
         curl -fsSL https://pkg.surfacelinux.com/fedora/linux-surface.repo -o /etc/yum.repos.d/linux-surface.repo && \
         dnf install -y --allowerasing kernel-surface iptsd libwacom-surface surface-secureboot && \
-        dnf remove -y $(rpm -qa | grep -E '^kernel(-core|-modules|-modules-core|-modules-extra)?$') && \
+        dnf remove -y $(rpm -qa --queryformat '%{NAME}\n' | grep -Ex 'kernel(-core|-modules|-modules-core|-modules-extra)?' | sort -u) && \
         test "$(ls /usr/lib/modules | wc -l)" = "1" && \
         ls /usr/lib/modules | grep -q surface; \
     fi

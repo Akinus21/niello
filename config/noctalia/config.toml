@@ -3,6 +3,15 @@ mode           = "dark"
 source         = "custom"
 custom_palette = "Purple Haze"
 
+# ── Bar ──────────────────────────────────────────────────────
+# The top bar spans the full width of the screen, flush to both
+# side edges and the top edge — not Noctalia's floating, dock-like
+# default (margin_ends = 100 with rounded top corners).
+[bar.default]
+margin_ends      = 0
+radius_top_left  = 0
+radius_top_right = 0
+
 # ── Keyboard-first shell behaviour ───────────────────────────
 # Noctalia's in-surface key model, set explicitly so it never
 # depends on defaults being discovered:

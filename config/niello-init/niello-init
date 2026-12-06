@@ -458,6 +458,31 @@ IRONEOF
         else
             warn "Patina: desktop entry not found in brew share — check brew install"
         fi
+        log "--- Apprentice desktop ---"
+        # Same story as Patina: the apprentice formula ships a desktop
+        # entry under brew's share dir, which launchers do not scan.
+        # Mirror it into the user's applications dir (and refresh it
+        # whenever the formula's copy changes) so a brew-installed
+        # Apprentice appears in the Noctalia launcher.
+        local APPRENTICE_DESKTOP_SRC=""
+        for p in "$HOME/.linuxbrew/share/applications/apprentice.desktop" "/home/linuxbrew/.linuxbrew/share/applications/apprentice.desktop"; do
+            [[ -f "$p" ]] && { APPRENTICE_DESKTOP_SRC="$p"; break; }
+        done
+        local APPRENTICE_DESKTOP="$HOME/.local/share/applications/apprentice.desktop"
+        if [[ -n "$APPRENTICE_DESKTOP_SRC" ]]; then
+            if [[ ! -f "$APPRENTICE_DESKTOP" ]] || ! cmp -s "$APPRENTICE_DESKTOP_SRC" "$APPRENTICE_DESKTOP"; then
+                mkdir -p "$(dirname "$APPRENTICE_DESKTOP")"
+                cp "$APPRENTICE_DESKTOP_SRC" "$APPRENTICE_DESKTOP" \
+                    && ok "Apprentice: desktop entry installed" \
+                    || warn "Apprentice: desktop entry install failed"
+                command -v update-desktop-database >/dev/null 2>&1 && \
+                    update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+            else
+                ok "Apprentice: desktop entry (current)"
+            fi
+        else
+            warn "Apprentice: desktop entry not found in brew share — check brew install"
+        fi
         # Make Patina the default folder handler — its desktop entry
         # declares MimeType=inode/directory. Idempotent: only touch
         # the association when it doesn't already point at Patina.

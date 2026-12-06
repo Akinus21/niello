@@ -767,6 +767,26 @@ RUN dnf install -y cargo && \
     cd / && rm -rf /tmp/apprentice && \
     dnf remove -y cargo || true
 
+# ── Tool icon family ─────────────────────────────────────────
+# Letter-mark icons derived from the Niello emblem (assets/icons/
+# masters): Iron "I", Flux "F", Corten "C", Patina "P", Slag "S",
+# Anvil "An", Apprentice "Ap", AKSprayPaint "Ak", Niello "N".
+# Installed under each tool's desktop icon name; Iron answers to
+# two names (the niello-init entry and the packaged entry).
+COPY assets/icons/ /tmp/niello-icons/
+RUN mkdir -p /usr/share/icons/hicolor/512x512/apps && \
+    cp /tmp/niello-icons/iron.png /usr/share/icons/hicolor/512x512/apps/iron.png && \
+    cp /tmp/niello-icons/iron.png /usr/share/icons/hicolor/512x512/apps/org.blueak.iron.png && \
+    cp /tmp/niello-icons/flux.png /usr/share/icons/hicolor/512x512/apps/flux.png && \
+    cp /tmp/niello-icons/corten.png /usr/share/icons/hicolor/512x512/apps/corten.png && \
+    cp /tmp/niello-icons/patina.png /usr/share/icons/hicolor/512x512/apps/patina.png && \
+    cp /tmp/niello-icons/slag.png /usr/share/icons/hicolor/512x512/apps/slag.png && \
+    cp /tmp/niello-icons/anvil.png /usr/share/icons/hicolor/512x512/apps/anvil.png && \
+    cp /tmp/niello-icons/apprentice.png /usr/share/icons/hicolor/512x512/apps/apprentice.png && \
+    cp /tmp/niello-icons/akspraypaint.png /usr/share/icons/hicolor/512x512/apps/akspraypaint.png && \
+    cp /tmp/niello-icons/niello.png /usr/share/icons/hicolor/512x512/apps/niello.png && \
+    rm -rf /tmp/niello-icons
+
 # ── Noctalia config ──────────────────────────────────────────
 # config.toml / wallpaper.toml / user-templates.toml are auto-merged by
 # Noctalia (every *.toml in the config dir, alphabetical).

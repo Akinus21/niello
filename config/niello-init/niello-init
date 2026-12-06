@@ -4,7 +4,7 @@
 # Runs on every login via systemd user service (niello-init.service).
 # Performs: skel sync, binary install/restore, config copy, cleanup, service start.
 #
-# Usage: ~/.local/bin/niello-init (called by systemd service)
+# Usage: /usr/local/bin/niello-init (called by systemd service)
 #
 # To force full re-sync: rm ~/.local/share/niello/.sync-done
 
@@ -957,9 +957,21 @@ with open('$SETTINGS_FILE', 'w') as f:
     mkdir -p "$(dirname "$WALLPAPER_DEST")"
     if [[ -f "$WALLPAPER_SRC" ]]; then
         if [[ ! -f "$WALLPAPER_DEST" ]] || ! cmp -s "$WALLPAPER_SRC" "$WALLPAPER_DEST"; then
-            cp "$WALLPAPER_SRC" "$WALLPAPER_DEST" \
-                && ok "Noctalia: wallpaper installed" \
-                || warn "Noctalia: wallpaper install failed"
+            if cp "$WALLPAPER_SRC" "$WALLPAPER_DEST"; then
+                ok "Noctalia: wallpaper installed"
+                # A copied file alone changes nothing on screen —
+                # Noctalia keeps showing the previous wallpaper until
+                # the new one is set. Apply the new default when it
+                # changes; this branch only runs on a change, so a
+                # wallpaper the user picked later is never overridden.
+                if command -v noctalia >/dev/null 2>&1 && pgrep -x noctalia >/dev/null 2>&1; then
+                    noctalia msg wallpaper-set "$WALLPAPER_DEST" >/dev/null 2>&1 \
+                        && ok "Noctalia: wallpaper set active" \
+                        || warn "Noctalia: wallpaper-set failed"
+                fi
+            else
+                warn "Noctalia: wallpaper install failed"
+            fi
         else
             ok "Noctalia: wallpaper (current)"
         fi

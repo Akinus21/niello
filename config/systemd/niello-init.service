@@ -3,7 +3,7 @@ Description=Niello dependency check, install, and update pass
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/niello-init
+ExecStart=/usr/local/bin/niello-init
 Environment=NIELLO_INIT_FOREGROUND=1
 
 [Install]

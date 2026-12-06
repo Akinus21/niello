@@ -984,9 +984,16 @@ COPY config/systemd/user/niello-udiskie.service /etc/systemd/user/
 # logo. The initramfs is regenerated so the theme is actually embedded;
 # without this step the prebuilt initramfs keeps the old theme.
 COPY config/plymouth/niello/ /usr/share/plymouth/themes/niello/
+# --install label-pango.so: dracut's plymouth module bundles only the
+# freetype label plugin, but plymouth (24.x) loads label-pango for the
+# two-step theme's fonts — without it in the initramfs, two-step aborts
+# and plymouth silently falls back to the text splash (diagnosed via a
+# plymouth.debug boot, 2026-12-06: "Could not load module
+# label-pango.so" → "Could not start default splash screen").
 RUN plymouth-set-default-theme niello && \
     kver="$(ls /usr/lib/modules | head -n1)" && \
     dracut --no-hostonly --reproducible --force --add ostree \
+      --install "/usr/lib64/plymouth/label-pango.so" \
       "/usr/lib/modules/${kver}/initramfs.img" "${kver}"
 
 # ══════════════════════════════════════════════════════════════

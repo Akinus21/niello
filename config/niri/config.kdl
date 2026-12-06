@@ -431,3 +431,11 @@ binds {
 }
 
 include "./noctalia.kdl"
+
+// OnlyOffice (XWayland) reserves a transparent margin inside its window;
+// the default solid focus-ring rectangle shows through it as a thick
+// frame. Draw the ring as an outline for this app instead.
+window-rule {
+    match app-id="^(ONLYOFFICE|org\\.onlyoffice\\.desktopeditors)$"
+    draw-border-with-background false
+}

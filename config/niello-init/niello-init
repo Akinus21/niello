@@ -464,6 +464,66 @@ IRONEOF
                 ok "Patina: default folder handler (current)"
             fi
         fi
+        log "--- Patina portal ---"
+        # patina-portal serves the portal FileChooser (tags-first
+        # open/save dialogs). The formula ships the portal description
+        # and the D-Bus service file under brew's share dir, which the
+        # portal frontend and the session bus do not scan — mirror
+        # both into the user's dirs, and point the frontend config at
+        # Patina for FileChooser only (configs are created if absent;
+        # an existing config is left alone).
+        local PORTAL_SRC=""
+        for p in "$HOME/.linuxbrew/share/xdg-desktop-portal/portals/patina.portal" "/home/linuxbrew/.linuxbrew/share/xdg-desktop-portal/portals/patina.portal"; do
+            [[ -f "$p" ]] && { PORTAL_SRC="$p"; break; }
+        done
+        local PORTAL_DST="$HOME/.local/share/xdg-desktop-portal/portals/patina.portal"
+        if [[ -n "$PORTAL_SRC" ]]; then
+            if [[ ! -f "$PORTAL_DST" ]] || ! cmp -s "$PORTAL_SRC" "$PORTAL_DST"; then
+                mkdir -p "$(dirname "$PORTAL_DST")"
+                cp "$PORTAL_SRC" "$PORTAL_DST" \
+                    && ok "Patina portal: description installed" \
+                    || warn "Patina portal: description install failed"
+            else
+                ok "Patina portal: description (current)"
+            fi
+        else
+            warn "Patina portal: description not found in brew share — check brew install"
+        fi
+        local PORTAL_SVC_SRC=""
+        for p in "$HOME/.linuxbrew/share/dbus-1/services/org.freedesktop.impl.portal.desktop.patina.service" "/home/linuxbrew/.linuxbrew/share/dbus-1/services/org.freedesktop.impl.portal.desktop.patina.service"; do
+            [[ -f "$p" ]] && { PORTAL_SVC_SRC="$p"; break; }
+        done
+        local PORTAL_SVC_DST="$HOME/.local/share/dbus-1/services/org.freedesktop.impl.portal.desktop.patina.service"
+        if [[ -n "$PORTAL_SVC_SRC" ]]; then
+            if [[ ! -f "$PORTAL_SVC_DST" ]] || ! cmp -s "$PORTAL_SVC_SRC" "$PORTAL_SVC_DST"; then
+                mkdir -p "$(dirname "$PORTAL_SVC_DST")"
+                cp "$PORTAL_SVC_SRC" "$PORTAL_SVC_DST" \
+                    && ok "Patina portal: D-Bus service installed" \
+                    || warn "Patina portal: D-Bus service install failed"
+                # dbus-broker does not rescan the user services dir
+                # mid-session; without this the new name is not
+                # activatable until the next login.
+                gdbus call --session --dest org.freedesktop.DBus \
+                    --object-path /org/freedesktop/DBus \
+                    --method org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
+            else
+                ok "Patina portal: D-Bus service (current)"
+            fi
+        else
+            warn "Patina portal: D-Bus service not found in brew share — check brew install"
+        fi
+        local PORTAL_CONF_DIR="$HOME/.config/xdg-desktop-portal"
+        for conf in portals.conf niri-portals.conf; do
+            if [[ ! -f "$PORTAL_CONF_DIR/$conf" ]]; then
+                mkdir -p "$PORTAL_CONF_DIR"
+                printf '[preferred]\ndefault=gnome;gtk\norg.freedesktop.impl.portal.FileChooser=patina\n' \
+                    > "$PORTAL_CONF_DIR/$conf" \
+                    && ok "Patina portal: $conf created (FileChooser=patina)" \
+                    || warn "Patina portal: $conf create failed"
+            else
+                ok "Patina portal: $conf (exists, left alone)"
+            fi
+        done
             brew_ensure "font-meslo-lg-nerd-font" --cask
             brew_ensure "aktools"
 

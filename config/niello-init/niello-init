@@ -298,6 +298,7 @@ main() {
             || warn "niello-keyring.service: enable failed"
     fi
 sync_skel ".config/systemd/user/noctalia.service"
+sync_skel ".config/systemd/user/flux-tray.service"
 sync_skel ".config/environment.d/90-linuxbrew.conf"
 systemctl --user daemon-reload 2>/dev/null || true
 if ! systemctl --user is-enabled noctalia 2>/dev/null; then
@@ -305,6 +306,11 @@ if ! systemctl --user is-enabled noctalia 2>/dev/null; then
         && ok "noctalia.service: enabled" \
 || warn "noctalia.service: enable failed"
     fi
+if ! systemctl --user is-enabled flux-tray 2>/dev/null; then
+    systemctl --user enable flux-tray 2>/dev/null \
+        && ok "flux-tray.service: enabled" \
+        || warn "flux-tray.service: enable failed"
+fi
 
     local ZENITY_PID=""
     if require_zenity; then

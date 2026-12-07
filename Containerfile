@@ -713,6 +713,32 @@ RUN dnf install -y --skip-broken \
     libical \
     jemalloc || true
 
+# ── Duo Unix — Duo Push as the primary sudo/polkit factor ─────────────────
+# pam_duo (Duo Security's own PAM module, pinned release, built from the
+# official source tarball) is wired as a SUFFICIENT first auth step in
+# /etc/pam.d/sudo, /etc/pam.d/sudo-i and /etc/pam.d/polkit-1: a privilege
+# request fires a Duo Push, and approving it completes authentication
+# with no password. If pam_duo fails (push denied, Duo unreachable), PAM
+# falls through to the stock password stack — password is the fallback,
+# never the primary. The shipped /etc/duo/pam_duo.conf is a TEMPLATE
+# (failmode=secure + autopush=yes, placeholder keys): with placeholder
+# keys pam_duo always fails, so an unprovisioned machine behaves exactly
+# as stock. The real config (ikey/skey/host from a "Duo Unix" protected
+# application in the Duo admin panel) is provisioned per-machine at
+# /etc/duo/pam_duo.conf (root:root 0600) and is never committed anywhere.
+RUN dnf install -y make pam-devel openssl-devel && \
+    curl -fsSL https://dl.duosecurity.com/duo_unix-2.4.0.tar.gz -o /tmp/duo_unix.tar.gz && \
+    tar -xzf /tmp/duo_unix.tar.gz -C /tmp && \
+    cd /tmp/duo_unix-2.4.0 && \
+    ./configure --with-pamdir=/usr/lib64/security --prefix=/usr --sysconfdir=/etc && \
+    make && make install && \
+    cd / && rm -rf /tmp/duo_unix-2.4.0 /tmp/duo_unix.tar.gz && \
+    printf '[duo]\nikey = PROVISION_ME\nskey = PROVISION_ME\nhost = PROVISION_ME\nfailmode = secure\nautopush = yes\nprompts = 1\n' > /etc/duo/pam_duo.conf && \
+    chmod 600 /etc/duo/pam_duo.conf && \
+    test -f /usr/lib64/security/pam_duo.so && \
+    sed -i '1a auth sufficient pam_duo.so conf=/etc/duo/pam_duo.conf' /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 && \
+    grep -l pam_duo /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1
+
 # ── wl-kbptr — keyboard-driven pointer ───────────────────────
 # The escape hatch for any surface (Noctalia or third-party) that
 # stays pointer-only: Niri has no built-in keyboard pointer, it can

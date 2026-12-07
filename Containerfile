@@ -726,6 +726,9 @@ RUN dnf install -y --skip-broken \
 # as stock. The real config (ikey/skey/host from a "Duo Unix" protected
 # application in the Duo admin panel) is provisioned per-machine at
 # /etc/duo/pam_duo.conf (root:root 0600) and is never committed anywhere.
+# Fedora's polkit package ships its PAM service file as a vendor default
+# at /usr/lib/pam.d/polkit-1 with no /etc/pam.d/polkit-1, so the build
+# materializes the /etc override from the vendor file before editing it.
 RUN dnf install -y make pam-devel openssl-devel && \
     curl -fsSL https://dl.duosecurity.com/duo_unix-2.4.0.tar.gz -o /tmp/duo_unix.tar.gz && \
     tar -xzf /tmp/duo_unix.tar.gz -C /tmp && \
@@ -737,6 +740,7 @@ RUN dnf install -y make pam-devel openssl-devel && \
     printf '[duo]\nikey = PROVISION_ME\nskey = PROVISION_ME\nhost = PROVISION_ME\nfailmode = secure\nautopush = yes\nprompts = 1\n' > /etc/duo/pam_duo.conf && \
     chmod 600 /etc/duo/pam_duo.conf && \
     test -f /usr/lib64/security/pam_duo.so && \
+    { [ -f /etc/pam.d/polkit-1 ] || cp /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1; } && \
     sed -i '1a auth sufficient pam_duo.so conf=/etc/duo/pam_duo.conf' /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 && \
     grep -l pam_duo /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1
 

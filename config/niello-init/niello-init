@@ -649,13 +649,13 @@ IRONEOF
     ok "Flatpak: up to date"
 
     log "--- Flatpak (checking all packages) ---"
-        if ! flatpak list --user --app 2>/dev/null | grep -q "org.onlyoffice.desktopeditors"; then
-            log "Installing OnlyOffice..."
-            flatpak install --user -y flathub org.onlyoffice.desktopeditors 2>&1 \
-                && ok "OnlyOffice installed" \
-                || warn "OnlyOffice install failed"
+        if ! flatpak list --user --app 2>/dev/null | grep -q "org.libreoffice.LibreOffice"; then
+            log "Installing LibreOffice..."
+            flatpak install --user -y flathub org.libreoffice.LibreOffice 2>&1 \
+                && ok "LibreOffice installed" \
+                || warn "LibreOffice install failed"
         else
-            ok "OnlyOffice present"
+            ok "LibreOffice present"
         fi
 
     log "--- Flatpak (extra-data apps) ---"

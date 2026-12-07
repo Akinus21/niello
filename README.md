@@ -76,7 +76,7 @@ Niello's own projects are named for metals, alloys, and metalworking — niello 
 - **Input automation:** ydotool is installed with its daemon configured for a shared socket, which is what lets Flux operate GUI elements.
 - **Smart cards:** pcscd and the OpenSC stack are present, with `just` recipes for CAC status and certificates.
 - **Shell:** zsh with Oh My Zsh and powerlevel10k, templated in the image (starship is also available). The user session PATH includes Homebrew by default via an `environment.d` drop-in, so session services and plugins can find brew-installed tools.
-- **Apps:** Flatpak with Flathub, and a curated default set installed system-wide at build time (VS Code, Flatseal, Loupe, Papers, File Roller, DistroShelf, Déjà Dup, Spotify, Equibop, OnlyOffice, and GNOME utilities). Homebrew delivers the CLI side: the Niello tools plus lazygit, gh, atuin, tmux, neovim, eza, fd, bat, zoxide, mise, direnv, and more, all provisioned by `niello-init`.
+- **Apps:** Flatpak with Flathub, and a curated default set installed system-wide at build time (VS Code, Flatseal, Loupe, Papers, File Roller, DistroShelf, Déjà Dup, Spotify, Equibop, LibreOffice, and GNOME utilities). Homebrew delivers the CLI side: the Niello tools plus lazygit, gh, atuin, tmux, neovim, eza, fd, bat, zoxide, mise, direnv, and more, all provisioned by `niello-init`.
 - **Containers:** distrobox is a first-class citizen — on an immutable OS, anything that would traditionally be layered goes in a box instead.
 
 ## Images

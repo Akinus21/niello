@@ -733,6 +733,7 @@ RUN dnf install -y make pam-devel openssl-devel && \
     ./configure --with-pamdir=/usr/lib64/security --prefix=/usr --sysconfdir=/etc && \
     make && make install && \
     cd / && rm -rf /tmp/duo_unix-2.4.0 /tmp/duo_unix.tar.gz && \
+    mkdir -p /etc/duo && \
     printf '[duo]\nikey = PROVISION_ME\nskey = PROVISION_ME\nhost = PROVISION_ME\nfailmode = secure\nautopush = yes\nprompts = 1\n' > /etc/duo/pam_duo.conf && \
     chmod 600 /etc/duo/pam_duo.conf && \
     test -f /usr/lib64/security/pam_duo.so && \

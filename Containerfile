@@ -730,7 +730,7 @@ RUN dnf install -y make pam-devel openssl-devel && \
     curl -fsSL https://dl.duosecurity.com/duo_unix-2.4.0.tar.gz -o /tmp/duo_unix.tar.gz && \
     tar -xzf /tmp/duo_unix.tar.gz -C /tmp && \
     cd /tmp/duo_unix-2.4.0 && \
-    ./configure --with-pamdir=/usr/lib64/security --prefix=/usr --sysconfdir=/etc && \
+    ./configure --with-pam=/usr/lib64/security --prefix=/usr --sysconfdir=/etc && \
     make && make install && \
     cd / && rm -rf /tmp/duo_unix-2.4.0 /tmp/duo_unix.tar.gz && \
     mkdir -p /etc/duo && \

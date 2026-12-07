@@ -380,6 +380,16 @@ fi
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/patina"
         fi
+        # The Niello Settings Noctalia plugin drives this CLI; without
+        # it the plugin can only report the CLI as missing.
+        if brew list --formula "akinus21/tap/niello-settings" &>/dev/null; then
+            ok "Niello Settings CLI: present"
+        else
+            warn "Niello Settings CLI: missing — reinstalling..."
+            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+                2>/dev/null || warn "brew: tap akinus21/tap failed"
+            brew_ensure "akinus21/tap/niello-settings"
+        fi
 
         log "--- Homebrew (checking all packages) ---"
         brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \

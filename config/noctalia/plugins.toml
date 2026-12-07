@@ -1,0 +1,19 @@
+# Niello's default Noctalia plugins (v5 plugin system).
+#
+# The Akinus plugin source ships Gabriel's own plugins; the three
+# below are enabled by default. Users can disable any of them in
+# Settings -> Plugins — Noctalia records that choice as an override
+# in the state settings.toml, which wins over this shipped config.
+#
+# akinus/niello-settings is the settings surface for Niello-specific
+# options (v1: the sudo/polkit authentication method); it drives the
+# niello-settings CLI, which niello-init keeps installed via Homebrew.
+
+[plugins]
+enabled = ["akinus/niello-settings", "akinus/spraypaint", "akinus/niello-startup-manager"]
+
+[[plugins.source]]
+name = "Akinus"
+kind = "git"
+location = "https://github.com/Akinus21/noctalia-plugins"
+enabled = true

@@ -822,12 +822,13 @@ RUN mkdir -p /usr/share/icons/hicolor/512x512/apps && \
 # config.toml / wallpaper.toml / user-templates.toml are auto-merged by
 # Noctalia (every *.toml in the config dir, alphabetical).
 #
-# NOTE: Akinus21/noctalia-plugins is v4-format (manifest.json + QML,
-# built for Quickshell's `qs -c noctalia-shell`) and is NOT compatible
-# with v5's plugin system (plugin.toml manifest + Luau entry scripts).
-# Shipping v5 with no custom plugins for now — revisit once the plugin
-# repo is ported to the v5 format, then re-add source registration +
-# `enabled = [...]` here.
+# Akinus21/noctalia-plugins has been ported to the v5 format
+# (plugin.toml manifest + Luau entry scripts). config/noctalia/
+# plugins.toml registers the "Akinus" source and enables Niello's
+# default plugins (niello-settings, spraypaint,
+# niello-startup-manager); Noctalia materializes them per-user from
+# the source, and a user disabling one in Settings -> Plugins records
+# a state override that wins over the shipped enable list.
 RUN mkdir -p /etc/skel/.config/noctalia /etc/skel/.cache/noctalia
 COPY config/noctalia/ /etc/skel/.config/noctalia/
 

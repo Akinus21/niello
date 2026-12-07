@@ -85,6 +85,41 @@ show_error() {
     fi
 }
 
+# ── Keyring unlock prompt (autologin sessions) ─────────────────────────────
+# With `niello-settings login none` (autologin) the greeter never asks
+# for a password, so the login keyring stays locked. On graphical
+# logins only — never the nightly timer run — offer ONE graphical
+# password prompt per session whose input unlocks the default keyring.
+# Dismissing it leaves the keyring locked. Every check here fails
+# silently: a missing CLI, a non-autologin state, or any error is a
+# no-op, so this can never break the init run.
+maybe_prompt_keyring_unlock() {
+    # Graphical session? (The timer also fires while a session is up,
+    # so this is paired with the per-session marker below.)
+    systemctl --user is-active graphical-session.target &>/dev/null || return 0
+    command -v niello-settings &>/dev/null || return 0
+    command -v gnome-keyring-daemon &>/dev/null || return 0
+    require_zenity || return 0
+    # Autologin on?
+    [[ "$(niello-settings login status 2>/dev/null || echo '')" == "none" ]] || return 0
+    # Once per session: XDG_RUNTIME_DIR is per-login-session tmpfs.
+    local marker="${XDG_RUNTIME_DIR:-/run/user/$UID}/niello-keyring-unlock-prompted"
+    [[ -e "$marker" ]] && return 0
+    : > "$marker" 2>/dev/null || return 0
+    local pw=""
+    pw=$(zenity --password --title="Unlock Keyring" \
+        --text="Autologin is on, so your login keyring is still locked.\nEnter your password to unlock it for this session:" \
+        --width=400 2>/dev/null) || pw=""
+    if [[ -n "$pw" ]]; then
+        printf '%s' "$pw" | gnome-keyring-daemon --unlock &>/dev/null || true
+        log "Keyring: unlock attempted (autologin session)"
+    else
+        log "Keyring: unlock prompt dismissed — keyring left locked"
+    fi
+    pw=""
+    return 0
+}
+
 # ── Sync skel file to user home ───────────────────────────────────────────────
 # Copies from /etc/skel to ~ if missing or different. Always logs.
 # Does NOT fail script if src is missing.
@@ -1128,6 +1163,10 @@ sleep 1
             warn "Noctalia: noctalia binary not found — cannot auto-start"
         fi
     fi
+
+    # Autologin sessions: offer the once-per-session keyring unlock
+    # prompt (silent no-op in every other state).
+    maybe_prompt_keyring_unlock || true
 
     set_version "last_run" "$(date +%s)"
     touch "$SYNC_MARKER"

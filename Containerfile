@@ -713,14 +713,19 @@ RUN dnf install -y --skip-broken \
     libical \
     jemalloc || true
 
-# ── Duo Unix — Duo Push as the primary sudo/polkit factor ─────────────────
+# ── Duo Unix — Duo Push as the primary sudo/polkit/login factor ──────────
 # pam_duo (Duo Security's own PAM module, pinned release, built from the
 # official source tarball) is wired as a SUFFICIENT first auth step in
-# /etc/pam.d/sudo, /etc/pam.d/sudo-i and /etc/pam.d/polkit-1: a privilege
-# request fires a Duo Push, and approving it completes authentication
-# with no password. If pam_duo fails (push denied, Duo unreachable), PAM
-# falls through to the stock password stack — password is the fallback,
-# never the primary. The shipped /etc/duo/pam_duo.conf is a TEMPLATE
+# /etc/pam.d/sudo, /etc/pam.d/sudo-i and /etc/pam.d/polkit-1 (privilege
+# escalation) and in /etc/pam.d/greetd and /etc/pam.d/login (greeter
+# login and screen unlock — Noctalia's lock screen authenticates
+# against the `login` PAM service, its build-time pam_service default,
+# so unlock observes the login wiring; that service is shared with
+# console VT logins, which therefore follow the same choice): a request
+# fires a Duo Push, and approving it completes authentication with no
+# password. If pam_duo fails (push denied, Duo unreachable), PAM falls
+# through to the stock password stack — password is the fallback, never
+# the primary. The shipped /etc/duo/pam_duo.conf is a TEMPLATE
 # (failmode=secure + autopush=yes, placeholder keys): with placeholder
 # keys pam_duo always fails, so an unprovisioned machine behaves exactly
 # as stock. The real config (ikey/skey/host from a "Duo Unix" protected
@@ -728,7 +733,12 @@ RUN dnf install -y --skip-broken \
 # /etc/duo/pam_duo.conf (root:root 0600) and is never committed anywhere.
 # Fedora's polkit package ships its PAM service file as a vendor default
 # at /usr/lib/pam.d/polkit-1 with no /etc/pam.d/polkit-1, so the build
-# materializes the /etc override from the vendor file before editing it.
+# materializes the /etc override from the vendor file before editing it
+# (same guard for greetd). The niello-settings CLI switches each group
+# between duo/password (and none: passwordless sudo artifacts, or
+# greetd autologin) per-machine. No [initial_session] is shipped in
+# greetd's config — password stays the image default for login;
+# autologin is a per-machine niello-settings choice.
 RUN dnf install -y make pam-devel openssl-devel && \
     curl -fsSL https://dl.duosecurity.com/duo_unix-2.4.0.tar.gz -o /tmp/duo_unix.tar.gz && \
     tar -xzf /tmp/duo_unix.tar.gz -C /tmp && \
@@ -741,8 +751,9 @@ RUN dnf install -y make pam-devel openssl-devel && \
     chmod 600 /etc/duo/pam_duo.conf && \
     test -f /usr/lib64/security/pam_duo.so && \
     { [ -f /etc/pam.d/polkit-1 ] || cp /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1; } && \
-    sed -i '1a auth sufficient pam_duo.so conf=/etc/duo/pam_duo.conf' /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 && \
-    grep -l pam_duo /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1
+    { [ -f /etc/pam.d/greetd ] || cp /usr/lib/pam.d/greetd /etc/pam.d/greetd; } && \
+    sed -i '1a auth sufficient pam_duo.so conf=/etc/duo/pam_duo.conf' /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 /etc/pam.d/greetd /etc/pam.d/login && \
+    grep -l pam_duo /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 /etc/pam.d/greetd /etc/pam.d/login
 
 # ── wl-kbptr — keyboard-driven pointer ───────────────────────
 # The escape hatch for any surface (Noctalia or third-party) that

@@ -1,14 +1,13 @@
 [Unit]
-Description=Niello bootc upgrade check before session start
+Description=Niello bootc upgrade check (background, at boot)
 After=niello-networking.service
-Before=greetd.service
 DefaultDependencies=no
 ConditionPathExists=!/etc/niello-skip-boot-upgrade
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/niello-boot-upgrade.sh
-TimeoutStartSec=300
+TimeoutStartSec=1800
 RemainAfterExit=yes
 
 [Install]

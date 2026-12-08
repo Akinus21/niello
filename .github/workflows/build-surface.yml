@@ -47,5 +47,6 @@ jobs:
           build-args: |
             GAMING=false
             SURFACE=true
+            NIELLO_REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

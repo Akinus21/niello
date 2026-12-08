@@ -19,7 +19,14 @@ RUN dnf install -y --setopt=retries=5 --setopt=timeout=120 --disablerepo=fedora-
     && dnf clean all
 
 # ── Metadata ────────────────────────────────────────────────
+# Source revision of this build, passed by CI (the git SHA); local
+# builds stay "unknown". Stamped as an image label and as a file
+# so niello-boot-upgrade can tell a real source change from a
+# same-source rebuild without pulling anything.
+ARG NIELLO_REVISION=unknown
 LABEL org.opencontainers.image.title="Niello"
+LABEL org.opencontainers.image.revision="${NIELLO_REVISION}"
+RUN printf '%s\n' "${NIELLO_REVISION}" > /usr/lib/niello-revision
 
 # Build-id stamp: lets niello-init detect that the underlying OS image
 # changed (e.g. via `bootc switch`), since $HOME persists across
@@ -603,9 +610,11 @@ RUN chmod +x /usr/local/bin/niello-boot-upgrade.sh && \
     systemctl enable niello-boot-upgrade.service
 
 # Force greetd to wait on our upgrade check via drop-in override
-RUN mkdir -p /etc/systemd/system/greetd.service.d && \
-    printf '[Unit]\nAfter=niello-boot-upgrade.service\nWants=niello-boot-upgrade.service\n' \
-    > /etc/systemd/system/greetd.service.d/10-niello-upgrade.conf
+# greetd is deliberately NOT ordered after niello-boot-upgrade:
+# the check runs in the background and must never hold the login
+# screen (it once blocked greetd for five minutes over a
+# same-source rebuild). Older images shipped a greetd drop-in
+# enforcing that order; it is intentionally absent now.
 
 # ── Homebrew Update Timer ─────────────────────────────────────
 COPY config/systemd/brew-update.service /etc/systemd/system/brew-update.service

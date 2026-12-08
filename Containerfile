@@ -601,20 +601,10 @@ RUN chmod +x /usr/local/bin/bootc-fetch-wrapper.sh /usr/local/bin/rpm-ostree-cou
     printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/rpm-ostree-countme-wrapper.sh\n' \
     > /etc/systemd/system/rpm-ostree-countme.service.d/retry.conf
 
-# ══════════════════════════════════════════════════════════════
-# BOOT-TIME bootc UPGRADE CHECK — replaces nightly timer
-# ══════════════════════════════════════════════════════════════
-COPY config/systemd/niello-boot-upgrade.service /etc/systemd/system/niello-boot-upgrade.service
-COPY config/systemd/niello-boot-upgrade.sh /usr/local/bin/niello-boot-upgrade.sh
-RUN chmod +x /usr/local/bin/niello-boot-upgrade.sh && \
-    systemctl enable niello-boot-upgrade.service
-
-# Force greetd to wait on our upgrade check via drop-in override
-# greetd is deliberately NOT ordered after niello-boot-upgrade:
-# the check runs in the background and must never hold the login
-# screen (it once blocked greetd for five minutes over a
-# same-source rebuild). Older images shipped a greetd drop-in
-# enforcing that order; it is intentionally absent now.
+# (No boot-time upgrade check: removed Dec 7, 2026 at Gabriel's
+# direction. Updates are manual until his custom update app and
+# service replace it. The image revision stamp above stays — the
+# future updater can use it the same way.)
 
 # ── Homebrew Update Timer ─────────────────────────────────────
 COPY config/systemd/brew-update.service /etc/systemd/system/brew-update.service

@@ -901,8 +901,23 @@ COPY config/greetd/greeter.toml /var/lib/noctalia-greeter/greeter.toml
 # PAM for greetd
 RUN printf 'session required pam_systemd.so\n' >> /etc/pam.d/greetd
 
-# greetd config: launch the greeter via the wrapper script (standard state dir)
-RUN printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "/bin/bash /etc/greetd/noctalia-greeter-launch.sh"\nuser = "greeter"\n' > /etc/greetd/config.toml
+# niello-greeter (from the niello-settings release): greetd's
+# default_session. It reads the login method niello-settings
+# maintains — for duo it runs the greetd auth conversation itself
+# so the Duo push fires with no keystroke at the machine; for
+# every other method, and on any Duo failure, it execs the
+# Noctalia greeter launch script below, unchanged.
+RUN curl -fsSL -o /tmp/niello-settings.tar.gz \
+      https://github.com/Akinus21/niello-settings/releases/download/v0.2.0/niello-settings-v0.2.0.tar.gz && \
+    echo "489e21fd8f32d99de3efe6e9a8e03bbeb26c5959c36cb815d763b958f75d6d3f  /tmp/niello-settings.tar.gz" | sha256sum -c - && \
+    tar -xzf /tmp/niello-settings.tar.gz -C /tmp && \
+    install -m 0755 /tmp/niello-greeter /usr/local/bin/niello-greeter && \
+    rm -f /tmp/niello-settings.tar.gz /tmp/niello-greeter /tmp/niello-settings
+
+# greetd config: the method-aware niello-greeter is the default
+# session; it hands over to the Noctalia greeter wrapper script
+# whenever the login method is not duo.
+RUN printf '[terminal]\nvt = 1\n\n[default_session]\ncommand = "/usr/local/bin/niello-greeter"\nuser = "greeter"\n' > /etc/greetd/config.toml
 
 COPY config/greetd/noctalia-greeter-launch.sh /etc/greetd/noctalia-greeter-launch.sh
 RUN chmod +x /etc/greetd/noctalia-greeter-launch.sh

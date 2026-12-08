@@ -1011,7 +1011,6 @@ RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants \
         /etc/skel/.config/systemd/user/graphical-session.target.wants/flux-tray.service && \
     ln -sf ../apprentice.service \
         /etc/skel/.config/systemd/user/graphical-session.target.wants/apprentice.service
-COPY config/systemd/ollama.service /etc/skel/.config/systemd/user/ollama.service
 COPY config/systemd/user/niello-keyring.service /etc/skel/.config/systemd/user/niello-keyring.service
 COPY config/systemd/user/noctalia.service /etc/skel/.config/systemd/user/noctalia.service
 COPY config/systemd/user/flux.service /etc/skel/.config/systemd/user/flux.service

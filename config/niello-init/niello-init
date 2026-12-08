@@ -54,6 +54,18 @@ mark_installed() {
     echo "$item" >> "$NIELLO_INSTALL_MARKER"
 }
 
+# Version of an installed brew formula, from brew's own metadata.
+# NEVER probe a tool by executing it from this script: niello-init
+# runs inside the login pass, and a probe that launches something
+# long-lived blocks the pass and wedges the whole session startup
+# behind it (iron --version opened the full browser on 2026-12-07
+# and hung the session exactly that way).
+brew_version() {
+    local v
+    v=$(brew list --versions "$1" 2>/dev/null | cut -d' ' -f2)
+    echo "${v:-version unknown}"
+}
+
 # ── Force flag: re-run full install ───────────────────────────────────────────
 FORCE_INSTALL=false
 if [[ "${1:-}" == "--force" ]]; then
@@ -372,7 +384,7 @@ fi
 
         log "--- Core components (Corten, Iron, Anvil, Slag) ---"
         if brew list --formula "akinus21/tap/corten" &>/dev/null; then
-            ok "Corten: present ($(corten --version 2>/dev/null || echo 'version unknown'))"
+            ok "Corten: present ($(brew_version akinus21/tap/corten))"
         else
             warn "Corten: missing — reinstalling..."
             brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
@@ -380,13 +392,13 @@ fi
             brew_ensure "akinus21/tap/corten"
         fi
         if brew list --formula "iron" &>/dev/null; then
-            ok "Iron: present ($(iron --version 2>/dev/null || echo 'version unknown'))"
+            ok "Iron: present ($(brew_version iron))"
         else
             warn "Iron: missing — reinstalling..."
             brew_ensure "iron"
         fi
         if brew list --formula "akinus21/tap/anvil" &>/dev/null; then
-            ok "Anvil: present ($(anvil --version 2>/dev/null || echo 'version unknown'))"
+            ok "Anvil: present ($(brew_version akinus21/tap/anvil))"
         else
             warn "Anvil: missing — reinstalling..."
             brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
@@ -397,9 +409,9 @@ fi
         # rename lands in the tap. Checked under both names so this keeps
         # working through the transition without needing another edit.
         if brew list --formula "akinus21/tap/slag" &>/dev/null; then
-            ok "Slag: present ($(slag --version 2>/dev/null || echo 'version unknown'))"
+            ok "Slag: present ($(brew_version akinus21/tap/slag))"
         elif brew list --formula "akinus21/tap/akclip" &>/dev/null; then
-            ok "akclip: present ($(akclip --version 2>/dev/null || echo 'version unknown')) — formula not yet renamed to slag"
+            ok "akclip: present ($(brew_version akinus21/tap/akclip)) — formula not yet renamed to slag"
         else
             warn "Slag/akclip: missing — reinstalling..."
             brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
@@ -815,62 +827,10 @@ IRONEOF
         warn "cac-setup not found in skel — skipping"
     fi
 
-    log "--- Ollama ---"
-    if is_installed "ollama" && [[ "$FORCE_INSTALL" != "true" ]]; then
-        log "--- Ollama (updating) ---"
-        systemctl --user enable --now ollama 2>/dev/null || true
-        if pgrep -x "ollama" >/dev/null 2>&1; then
-            ok "Ollama: serve already running"
-        else
-            mkdir -p "$HOME/.cache/ollama"
-            nohup /usr/local/bin/ollama serve > "$NIELLO_LOG_DIR/ollama.log" 2>&1 &
-            disown >/dev/null 2>&1 || true
-            sleep 1
-            if pgrep -x "ollama" >/dev/null 2>&1; then
-                ok "Ollama: serve started"
-            else
-                warn "Ollama: background start failed"
-            fi
-        fi
-    elif ! command -v /usr/local/bin/ollama &>/dev/null; then
-        log "Ollama: installing binary..."
-        OLLAMA_VER=$(curl -fsSL https://api.github.com/repos/ollama/ollama/releases/latest 2>/dev/null \
-            | grep '"tag_name"' | cut -d'"' -f4 || echo "latest")
-        if curl -fsSL "https://github.com/ollama/ollama/releases/download/${OLLAMA_VER}/ollama-linux-amd64" \
-               -o /tmp/ollama && chmod +x /tmp/ollama; then
-            sudo mv /tmp/ollama /usr/local/bin/ollama \
-                && ok "Ollama: binary installed" \
-                || warn "Ollama: binary install failed"
-        else
-            warn "Ollama: download failed"
-        fi
-        mark_installed "ollama"
-    else
-        ok "Ollama: binary present"
-        mark_installed "ollama"
-    fi
-    sync_skel ".config/systemd/user/ollama.service"
-    if ! systemctl --user enable --now ollama 2>/dev/null; then
-        warn "Ollama: failed to start via systemd"
-    else
-        ok "Ollama: enabled"
-    fi
-    if command -v /usr/local/bin/ollama &>/dev/null; then
-        if ! pgrep -x "ollama" >/dev/null 2>&1; then
-            mkdir -p "$HOME/.cache/ollama"
-            nohup /usr/local/bin/ollama serve > "$NIELLO_LOG_DIR/ollama.log" 2>&1 &
-            disown >/dev/null 2>&1 || true
-            sleep 1
-            if pgrep -x "ollama" >/dev/null 2>&1; then
-                ok "Ollama: serve started in background"
-            else
-                warn "Ollama: background start failed — check ~/.local/share/niello/ollama.log"
-            fi
-        else
-            ok "Ollama: serve already running"
-        fi
-    fi
-
+    # Ollama was removed 2026-12-07: Gabriel cancelled Ollama on Dec 1
+    # (Muse Power replaced it). The old block reinstalled the binary and
+    # re-enabled a unit whose binary no longer exists — it crash-looped
+    # with 203/EXEC. Do not re-add an Ollama block here.
     log "--- Zsh config ---"
     sync_skel ".zshrc"
     sync_skel ".p10k.zsh"
@@ -1134,9 +1094,6 @@ with open('$SETTINGS_FILE', 'w') as f:
         done
         mark_installed "noctalia-plugins"
     fi
-
-    log "--- Service health ---"
-    systemctl --user start ollama 2>/dev/null || true
 
     log "--- Noctalia health check ---"
     if pgrep -x "noctalia" >/dev/null 2>&1; then

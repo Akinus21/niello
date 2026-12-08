@@ -14,8 +14,11 @@ systemctl enable NetworkManager 2>/dev/null || true
 systemctl start NetworkManager 2>/dev/null || true
 
 # Wait for NetworkManager to report full online state (not just started)
-# This brings up network-online.target for us
-nm-online -s --timeout=30 2>/dev/null || {
+# This brings up network-online.target for us. Surface WiFi can
+# take well over a minute to associate and get DNS on a cold boot;
+# 30s was not enough (Dec 7, 2026: network arrived ~60s in and
+# every 30s waiter downstream failed). Wait up to 120s.
+nm-online -s --timeout=120 2>/dev/null || {
     echo "niello-networking: nm-online timed out, continuing anyway"
 }
 

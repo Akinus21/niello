@@ -316,6 +316,7 @@ RUN chmod +x /etc/profile.d/xdg-portal-path.sh
 RUN dnf install -y flatpak
 
 COPY config/systemd/niello-flatpak-setup.service /etc/systemd/system/niello-flatpak-setup.service
+COPY config/systemd/NetworkManager-wait-online.service.d.conf /etc/systemd/system/NetworkManager-wait-online.service.d/niello.conf
 # Noctalia spawns launcher apps with its own environment. environment.d
 # cannot fix its PATH: systemd only applies environment.d values that
 # are not already set, and the user manager always inherits a PATH —
@@ -998,6 +999,8 @@ RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants \
              /etc/skel/.config/systemd/user/graphical-session.target.wants && \
     ln -sf ../niello-init.service \
         /etc/skel/.config/systemd/user/default.target.wants/niello-init.service && \
+    ln -sf ../niello-init.service \
+        /etc/skel/.config/systemd/user/graphical-session.target.wants/niello-init.service && \
     ln -sf ../niello-init.timer \
         /etc/skel/.config/systemd/user/timers.target.wants/niello-init.timer && \
     ln -sf ../noctalia.service \

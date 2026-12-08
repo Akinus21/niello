@@ -8,3 +8,10 @@ Environment=NIELLO_INIT_FOREGROUND=1
 
 [Install]
 WantedBy=default.target
+# Also run at graphical login. With linger enabled the user
+# manager (and default.target) starts at boot, so a default.target
+# run happens pre-login and its graphical-session-gated steps
+# (keyring unlock prompt) can never fire. The graphical-session
+# want produces the real at-login pass; the script is idempotent
+# and its graphical steps self-gate on the target being active.
+WantedBy=graphical-session.target

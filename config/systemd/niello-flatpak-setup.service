@@ -3,11 +3,16 @@ Description=Niello Flatpak Initial Setup (Flathub remote)
 After=local-fs.target network-online.target niello-networking.service
 Requires=local-fs.target
 Wants=network-online.target
-Before=greetd.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+# The network can arrive a minute or more into the boot (slow
+# WiFi association/DNS), long after network-online.target's own
+# waiters give up. Retry for up to ~3 minutes instead of failing
+# the unit on the first DNS error. Deliberately NOT ordered
+# Before=greetd: adding a remote must never hold the login screen.
+ExecStart=/bin/bash -c 'for i in $(seq 1 18); do /usr/bin/flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo && exit 0; echo "niello-flatpak-setup: attempt $i failed (network not ready?), retrying in 10s"; sleep 10; done; exit 1'
+TimeoutStartSec=300
 RemainAfterExit=yes
 
 [Install]

@@ -166,15 +166,13 @@ RUN dnf install -y ydotool && \
     printf '[Service]\nExecStart=\nExecStart=/usr/bin/ydotoold --socket-path=/tmp/.ydotool_socket --socket-perm=0666\n' \
         > /etc/systemd/system/ydotool.service.d/socket-perm.conf
 
-# ananicy-cpp — auto-renices/ionices known CPU-hog processes (browsers,
-# Electron apps, compilers, etc.) using rule sets, so a single runaway
-# process doesn't peg a core and starve the rest of the (already
-# CPU-constrained) Surface Laptop. Packaged via Terra (Fyra Labs), same
-# repo already added above. Rules ship as their own
-# package, cachyos-ananicy-rules — not a git clone, and not named
-# "ananicy-cpp-rules" as originally guessed.
-RUN dnf install -y --skip-broken ananicy-cpp cachyos-ananicy-rules && \
-    systemctl enable ananicy-cpp
+# ananicy-cpp + CachyOS rules: REMOVED Dec 10, 2026. A daemon
+# renicing by process name underneath systemd cgroup weights is two
+# unmodelled policy layers; the CachyOS ruleset also demotes compilers
+# (nice 9) and leaves Niello's own tools (Iron, Flux, Patina) unlisted
+# at nice 0 while listed competitors get boosted. The one policy layer
+# is now the cgroup weights/MemoryLow in config/optimization. (Terra
+# repo stays: other packages may resolve from it.)
 
 # ══════════════════════════════════════════════════════════════
 # ZRAM SWAP — this system runs with zero physical swap (confirmed via
@@ -185,17 +183,37 @@ RUN dnf install -y --skip-broken ananicy-cpp cachyos-ananicy-rules && \
 # generator (no fstab entry, no physical swapfile, no disk wear) —
 # the standard fix for this on immutable/bootc systems.
 #
-# zram-size = min(ram/2, 8192): up to half of RAM, capped at 8GB, as
-# compressed swap. zstd trades a bit more CPU for better compression
-# ratio than the lz4 default — worthwhile here since earlyoom's
-# ananicy-cpp neighbor already keeps CPU contention in check, and the
-# actual bottleneck this is fixing is memory, not CPU.
+# zram-size = ram with zram-resident-limit = ram/2 (Dec 10, 2026; see
+# the conf). Half of RAM was smaller than Fedora's own default on the
+# confirmed 8 GB Surface, and none of the sysctls zram needs shipped
+# with it — those are in config/optimization (60-niello-zram.conf).
+# zstd trades a bit more CPU for better compression ratio than lz4;
+# capacity, not ratio, was the measured constraint.
 # swap-priority = 100 makes it the preferred swap device (irrelevant
 # here since it's the only one, but correct if a physical swapfile is
 # ever added later).
 # ══════════════════════════════════════════════════════════════
 RUN dnf install -y zram-generator
 COPY config/systemd/zram-generator.conf /etc/systemd/zram-generator.conf
+
+# ── Optimization policy (Dec 10, 2026 Surface pass) ─────────────
+# config/optimization mirrors its destinations: zram + inotify sysctls,
+# cgroup weights/MemoryLow for session and shell, containment drop-ins
+# for bootc fetch / niello-init / corten daemon / flatpak setup, AC-only
+# fstrim, journal (1G, a month) and coredump caps, and the tuned
+# earlyoom policy in /etc/default/earlyoom (live-verified comm names;
+# renderers and compilers die, the session does not; soffice.bin is not
+# a preferred victim). Values are RAM-relative where the mechanism
+# allows, so non-Surface variants stay sane.
+COPY config/optimization/usr/ /usr/
+COPY config/optimization/etc/ /etc/
+# systemd-oomd masked: verified live running but inert (zero monitored
+# cgroups, 0 kills) next to earlyoom. Masking stops a base update that
+# adds ManagedOOMMemoryPressure=kill to a slice from silently arming a
+# second, whole-cgroup SIGKILL policy. One OOM killer: earlyoom.
+# raid-check masked: single-NVMe machines, weekly mdadm wakeup for
+# arrays that do not exist.
+RUN systemctl mask systemd-oomd.service raid-check.timer
 
 # xremap — key remapping tool for Linux (https://github.com/xremap/xremap).
 # Not packaged for Fedora — it's a Rust project distributed via cargo or
@@ -215,8 +233,16 @@ RUN dnf install -y \
     linux-firmware \
     microcode_ctl \
     thermald \
-    qemu-guest-agent \
-    irqbalance
+    power-profiles-daemon
+# qemu-guest-agent dropped Dec 10, 2026 (bare metal, enabled but
+# inactive). irqbalance dropped: managed MSI-X queues already spread
+# NVMe/WiFi/i915, and a 10s daemon with no P/E-core awareness can wake
+# parked cores. thermald stays pending a measured sustained-build A/B
+# with the user present. power-profiles-daemon is the one power-profile
+# owner: it drives the ACPI platform_profile (on Surface, the SAM
+# firmware fan curve and power limits) and intel_pstate EPP together,
+# with a D-Bus API Noctalia can surface. No tuned/TLP stack.
+RUN systemctl enable power-profiles-daemon.service 2>/dev/null || true
 
 # ── Direct firmware fetch for iwlwifi-so-a0-gf-a0 (Intel Wi-Fi 7 BE200)
 # linux-firmware package does not ship this chip family at all (confirmed
@@ -316,7 +342,11 @@ RUN chmod +x /etc/profile.d/xdg-portal-path.sh
 RUN dnf install -y flatpak
 
 COPY config/systemd/niello-flatpak-setup.service /etc/systemd/system/niello-flatpak-setup.service
-COPY config/systemd/NetworkManager-wait-online.service.d.conf /etc/systemd/system/NetworkManager-wait-online.service.d/niello.conf
+# NetworkManager-wait-online disabled Dec 10, 2026, replacing the old
+# 120s drop-in: nothing at boot truly needs network-online (no NFS, no
+# remote unlock), the flatpak/bootc/init consumers all retry, and live
+# critical-chain had it eating 14.4s of an 18.9s userspace boot.
+RUN systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
 # Noctalia spawns launcher apps with its own environment. environment.d
 # cannot fix its PATH: systemd only applies environment.d values that
 # are not already set, and the user manager always inherits a PATH —
@@ -400,8 +430,13 @@ RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants && \
     ln -sf /usr/lib/systemd/user/podman.socket \
         /etc/skel/.config/systemd/user/default.target.wants/podman.socket 2>/dev/null || true
 
-COPY config/systemd/niello-networking.service /etc/systemd/system/niello-networking.service
-RUN systemctl enable niello-networking 2>/dev/null || true
+# niello-networking.service deleted Dec 10, 2026: its multi-line
+# ExecStart had unbalanced quoting, systemd called it a fatal unit
+# error, and it never ran once (verified live: bad-setting, dead).
+# NetworkManager and bluetooth were enabled and active without it.
+# Enable them explicitly here instead of trusting presets, and do not
+# wait for association at boot - consumers retry on their own.
+RUN systemctl enable NetworkManager.service bluetooth.service
 
 # ══════════════════════════════════════════════════════════════
 # FILE MANAGER — keyboard-driven, Rust, fits ecosystem until
@@ -1089,6 +1124,7 @@ RUN if [ "$GAMING" = "true" ]; then \
 # machine the cert has to be enrolled once with mokutil before this
 # kernel will boot — enrollment writes to firmware NVRAM, which no
 # image build can do on the device's behalf.
+COPY config/niri-surface/surface-display.kdl /usr/share/niello/surface-display.kdl
 ARG SURFACE=false
 RUN if [ "$SURFACE" = "true" ]; then \
         echo "SURFACE=true — installing linux-surface kernel..."; \
@@ -1096,8 +1132,26 @@ RUN if [ "$SURFACE" = "true" ]; then \
         dnf install -y --allowerasing kernel-surface iptsd libwacom-surface surface-secureboot && \
         dnf remove -y $(rpm -qa --queryformat '%{NAME}\n' | grep -Ex 'kernel(-core|-modules|-modules-core|-modules-extra)?' | sort -u) && \
         test "$(ls /usr/lib/modules | wc -l)" = "1" && \
-        ls /usr/lib/modules | grep -q surface; \
+        ls /usr/lib/modules | grep -q surface && \
+        dnf install -y intel-media-driver libva-utils && \
+        mkdir -p /usr/lib/environment.d && \
+        printf 'LIBVA_DRIVER_NAME=iHD\n' > /usr/lib/environment.d/60-niello-surface.conf && \
+        touch /etc/niello-surface && \
+        mkdir -p /etc/skel/.config/niri && \
+        cp /usr/share/niello/surface-display.kdl /etc/skel/.config/niri/surface-display.kdl; \
     fi
+# intel-media-driver (Dec 10, 2026): the only VAAPI driver in the image
+# was mesa-va-drivers-freeworld, which is AMD's - verified live, Iris Xe
+# had no VA driver at all and GStreamer loaded 0 va features, so Iron/
+# WebKitGTK software-decoded all video. iHD is set via environment.d in
+# this variant only, so NVIDIA machines are untouched. Verify after
+# boot: vainfo, and gst-inspect-1.0 va should list decoders.
+# Display: surface-display.kdl (2880x1920@120.000, scale 2, VRR
+# on-demand, eDP-1 only) goes to skel here; config.kdl includes it
+# optionally, and niello-init installs it once for existing accounts
+# when /etc/niello-surface exists. i915.enable_psr=0 is deliberately
+# NOT baked: documented SP9 stutter fix, battery cost, A/B at 120 Hz
+# with the user at the keyboard first.
 
 # Corten is installed at first login via niello-init (brew_ensure "corten"),
 # not baked into the image — Homebrew categorically refuses to run as root,

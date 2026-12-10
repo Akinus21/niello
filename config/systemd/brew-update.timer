@@ -1,10 +1,12 @@
 [Unit]
-Description=Homebrew update timer — runs after bootc nightly reboot
-After=bootc-nightly-reboot.service
+Description=Homebrew update timer - nightly, AC only (service condition)
 
 [Timer]
-OnBootSec=5min
-OnUnitActiveSec=1d
+# Was OnBootSec=5min: five minutes after boot is when the user opens
+# apps. Nightly window instead, clear of niello-init at midnight and
+# the 03:00 staged-update reboot check.
+OnCalendar=*-*-* 01:30:00
+RandomizedDelaySec=30m
 Persistent=true
 
 [Install]

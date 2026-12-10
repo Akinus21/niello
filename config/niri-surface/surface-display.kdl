@@ -1,0 +1,13 @@
+// Surface Pro 9 internal panel, explicit (Dec 10, 2026).
+// Without this niri took the panel's preferred mode: the 120 Hz
+// 2880x1920 panel ran at 60 Hz with VRR disabled (verified live).
+// Shipped only in the surface variant (/etc/niello-surface) and
+// scoped to eDP-1, so external monitors keep auto configuration.
+// i915 PSR is deliberately untouched here: enable_psr=0 is a
+// documented SP9 stutter fix with a battery cost, to be A/B tested
+// at 120 Hz before anything is baked.
+output "eDP-1" {
+    mode "2880x1920@120.000"
+    scale 2
+    variable-refresh-rate on-demand=true
+}

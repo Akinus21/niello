@@ -1,0 +1,11 @@
+# Niello earlyoom policy (Dec 10, 2026). Fedora defaults waited until
+# 4% memory / 10% swap (machine already unusable), preferred Firefox
+# process names that match nothing here, and protected gnome-shell and
+# sway but not niri. comm names below are live-verified (15-byte
+# truncation: WebKitWebProces, iron.bin). iron.bin is deliberately
+# neither avoided nor preferred: its renderers are the victims, the
+# browser shell survives on size. soffice.bin is NOT preferred:
+# LibreOffice is monolithic and unsaved work is real. No -n: desktop
+# notifications need systembus-notify in the session, unconfirmed.
+# The packaged unit already sets Nice=-20 and OOMScoreAdjust=-100.
+EARLYOOM_ARGS="-m 8,4 -s 25,10 -r 60 --ignore '^(niri|greetd|flux|systemd|dbus-broker|pipewire|wireplumber)$' --avoid '^(noctalia|flux-tray|corten|sshd|tailscaled|earlyoom|alacritty)$' --prefer '^(WebKitWebProces|WebKitNetworkPr|rustc|cc1plus|cc1|ld|ld\.lld|mold|cef.*|.*[Hh]elper.*|electron|onlyoffice.*|java|clang.*)$'"

@@ -1,9 +1,23 @@
 [Unit]
 Description=Homebrew update and upgrade
 After=network-online.target
+# Background package work never runs on battery. Checked at start; a
+# skipped Persistent run retries at the next nightly trigger, which
+# is acceptable for brew.
+ConditionACPower=true
 
 [Service]
 Type=oneshot
 ExecStart=/bin/bash -c 'export HOME="$HOME"; if command -v brew &>/dev/null; then brew update && brew upgrade; fi'
 StandardOutput=journal
 StandardError=journal
+# Contained (Dec 10, 2026): this was unlimited, five minutes after
+# boot, on an 8 GB tablet. IO weights are decorative on NVMe under
+# the none scheduler; CPU weight/quota, nice and memory limits work.
+Nice=19
+CPUWeight=10
+CPUQuota=200%
+MemoryHigh=25%
+MemoryMax=40%
+OOMScoreAdjust=500
+IOSchedulingClass=idle

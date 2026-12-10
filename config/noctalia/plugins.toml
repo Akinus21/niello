@@ -1,6 +1,6 @@
 # Niello's default Noctalia plugins (v5 plugin system).
 #
-# The Akinus plugin source ships Gabriel's own plugins; the three
+# The Akinus plugin source ships Akinus21's own plugins; the three
 # below are enabled by default. Users can disable any of them in
 # Settings -> Plugins — Noctalia records that choice as an override
 # in the state settings.toml, which wins over this shipped config.

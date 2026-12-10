@@ -77,7 +77,7 @@ RUN dnf install -y chrony && \
 RUN dnf install -y firewalld && \
     systemctl enable firewalld
 
-# tailscale0 belongs in the trusted zone. The tailnet is Gabriel's own
+# tailscale0 belongs in the trusted zone. The tailnet is Akinus21's own
 # machines; while the interface sat in the default public zone, services
 # bound to the Tailscale IP (Flux on 8377) were unreachable from the
 # tailnet — found Dec 5, 2026 while wiring Flux up, fixed by hand on
@@ -602,7 +602,7 @@ RUN chmod +x /usr/local/bin/bootc-fetch-wrapper.sh /usr/local/bin/rpm-ostree-cou
     printf '[Service]\nExecStart=\nExecStart=/usr/local/bin/rpm-ostree-countme-wrapper.sh\n' \
     > /etc/systemd/system/rpm-ostree-countme.service.d/retry.conf
 
-# (No boot-time upgrade check: removed Dec 7, 2026 at Gabriel's
+# (No boot-time upgrade check: removed Dec 7, 2026 at Akinus21's
 # direction. Updates are manual until his custom update app and
 # service replace it. The image revision stamp above stays — the
 # future updater can use it the same way.)
@@ -1074,7 +1074,7 @@ RUN if [ "$GAMING" = "true" ]; then \
 # kernel remains in /usr/lib/modules.
 # Touch modules: the F44 surface kernel ships ipts.ko, ithc.ko,
 # i2c-hid*.ko and hid-multitouch.ko (verified in the repo metadata).
-# Gabriel's Surface Pro 9 talks to its PixelSense panel through ITHC,
+# Akinus21's Surface Pro 9 talks to its PixelSense panel through ITHC,
 # not legacy IPTS. The dracut invocation below is --no-hostonly (a
 # generic initramfs with all modules included) and no dracut config
 # in this image omits drivers, so the touch modules are embedded

@@ -827,7 +827,7 @@ IRONEOF
         warn "cac-setup not found in skel — skipping"
     fi
 
-    # Ollama was removed 2026-12-07: Gabriel cancelled Ollama on Dec 1
+    # Ollama was removed 2026-12-07: Akinus21 cancelled Ollama on Dec 1
     # (Muse Power replaced it). The old block reinstalled the binary and
     # re-enabled a unit whose binary no longer exists — it crash-looped
     # with 203/EXEC. Do not re-add an Ollama block here.

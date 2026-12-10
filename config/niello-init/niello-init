@@ -203,21 +203,6 @@ brew_ensure() {
     fi
 }
 
-# ── Pake CLI via pnpm ─────────────────────────────────────────────────────────
-pake_ensure() {
-    if command -v pake &>/dev/null; then
-        ok "Pake: present ($(pake --version 2>/dev/null || echo 'version unknown'))"
-        return 0
-    fi
-    log "Pake: installing via pnpm..."
-    if pnpm add -g pake-cli 2>/dev/null; then
-        ok "Pake: installed"
-    else
-        warn "Pake: install failed"
-        return 1
-    fi
-}
-
 # ── Binary installer ─────────────────────────────────────────────────────────
 install_binary() {
     local name="$1"; local url="$2"; local dest="$3"; local mode="${4:-755}"
@@ -372,6 +357,11 @@ fi
 
     sync_skel ".config/niri/config.kdl"
     sync_skel ".config/niri/noctalia.kdl"
+    # Surface variant: explicit 120 Hz + VRR internal panel (config.kdl
+    # includes it optionally; skel only carries it in that variant).
+    if [[ -f /etc/niello-surface ]]; then
+        sync_skel ".config/niri/surface-display.kdl"
+    fi
 
     log "--- Homebrew ---"
     bootstrap_brew
@@ -441,22 +431,49 @@ fi
         log "--- Homebrew (checking all packages) ---"
         brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
             2>/dev/null || warn "brew: tap akinus21/tap failed"
-            for pkg in lazygit git-delta gh gitleaks; do brew_ensure "$pkg"; done
-            for pkg in atuin tmux tldr; do brew_ensure "$pkg"; done
-            for pkg in jq yq xh; do brew_ensure "$pkg"; done
-            for pkg in trivy grype; do brew_ensure "$pkg"; done
-            for pkg in yazi duf dust age; do brew_ensure "$pkg"; done
-            for pkg in zsh starship chezmoi direnv mise; do brew_ensure "$pkg"; done
-            for pkg in neovim eza fd bat zoxide; do brew_ensure "$pkg"; done
-            for pkg in trash-cli ugrep dysk podman-tui openconnect; do brew_ensure "$pkg"; done
+            # Slimmed Dec 10, 2026 on history evidence (8,273 lines,
+            # no callers in live config or aktools). Cut, distrobox or
+            # brew on demand: lazygit, git-delta (unwired), gitleaks,
+            # atuin/direnv (never hooked into zshrc), tmux, tldr, yq, xh,
+            # trivy (never ran) + grype, duf + dysk (dust is the disk
+            # tool), age, starship (p10k is the prompt), chezmoi, mise
+            # (297M unhooked; distrobox owns toolchains), trash-cli,
+            # ugrep (ripgrep ships), podman-tui, fd, pake-cli.
+            # Duplicates ended: zsh/eza/bat/zoxide/yazi/dust are image
+            # copies only - brew copies used to win PATH, so the image
+            # paid for versions the shell never ran.
+            for pkg in gh jq neovim openconnect; do brew_ensure "$pkg"; done
+            # One-time migration: uninstall the cut/duplicate formulae
+            # from existing accounts. Plain uninstall per formula, a
+            # refusal (something still depends on it) is left alone.
+            # Brew zsh goes only when it is not the login shell.
+            if ! is_installed "cli-slim-20261210"; then
+                log "--- CLI slim-down migration (one time) ---"
+                for pkg in lazygit git-delta gitleaks atuin tmux tldr yq xh \
+                           trivy grype duf dysk age starship chezmoi direnv \
+                           mise trash-cli ugrep podman-tui fd eza bat \
+                           zoxide yazi dust; do
+                    if brew list --formula "$pkg" &>/dev/null; then
+                        brew uninstall "$pkg" 2>/dev/null \
+                            && ok "brew: $pkg uninstalled (slim-down)" \
+                            || warn "brew: $pkg kept (uninstall refused)"
+                    fi
+                done
+                if brew list --formula zsh &>/dev/null; then
+                    case "$(getent passwd "$USER" | cut -d: -f7)" in
+                        *linuxbrew*|*.homebrew*) warn "brew: zsh kept (it is the login shell)" ;;
+                        *) brew uninstall zsh 2>/dev/null \
+                               && ok "brew: zsh uninstalled (image copy is the shell)" \
+                               || warn "brew: zsh kept (uninstall refused)" ;;
+                    esac
+                fi
+                mark_installed "cli-slim-20261210"
+            fi
             brew_ensure "akinus21/tap/corten"
             brew_ensure "iron"
             brew_ensure "akinus21/tap/anvil"
             brew_ensure "akinus21/tap/slag" || brew_ensure "akinus21/tap/akclip"
             brew_ensure "akinus21/tap/patina"
-
-        log "--- Pake CLI (webpage-to-desktop packager) ---"
-        pake_ensure
 
         log "--- Iron browser desktop ---"
             local IRON_BIN=""
@@ -480,7 +497,7 @@ Icon=iron
 Terminal=false
 Type=Application
 Categories=Network;WebBrowser;
-MimeType=text/html;application/xhtml+xml;x-scheme-handler(http);x-scheme-handler(https);
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 IRONEOF
                     ok "Iron: desktop entry created"
                     command -v update-desktop-database >/dev/null 2>&1 && \
@@ -680,19 +697,13 @@ IRONEOF
     fi
 
     log "--- Noctalia shell ---"
-    if ! command -v qs &>/dev/null; then
-        warn "Noctalia: qs not in PATH — checking /usr/bin and /usr/local/bin"
-        if [[ -f /usr/bin/qs ]]; then
-            ok "Noctalia: qs found at /usr/bin/qs"
-        elif [[ -f /usr/local/bin/qs ]]; then
-            ok "Noctalia: qs found at /usr/local/bin/qs"
-        elif require_brew; then
-            brew_ensure "noctalia-shell" 2>/dev/null || true
-        else
-            warn "Noctalia: not installed — run: sudo dnf install noctalia-shell"
-        fi
-    else
+    # Native v5 binary baked into the image. The old check looked for
+    # Quickshell's qs and fell back to a noctalia-shell brew formula
+    # from that era - deleted Dec 10, 2026.
+    if [[ -x /usr/local/bin/noctalia ]] || command -v noctalia &>/dev/null; then
         ok "Noctalia: present"
+    else
+        warn "Noctalia: binary missing - image problem, not fixable here"
     fi
 
     log "--- Flatpak ---"
@@ -762,25 +773,6 @@ IRONEOF
     else
         warn "xdg-desktop-portal: user systemd not available"
     fi
-
-        if [[ -f /etc/niello-gaming ]]; then
-            GAMING_FLATPAKS=(
-                "com.valvesoftware.Steam"
-                "com.github.Matoking.protontricks"
-                "net.davidotek.pupgui2"
-                "com.heroicgameslauncher.hgl"
-            )
-            for fp in "${GAMING_FLATPAKS[@]}"; do
-                if ! flatpak list --user --app 2>/dev/null | grep -q "$fp"; then
-                    log "Gaming: installing $fp..."
-                    flatpak install --user -y flathub "$fp" 2>&1 \
-                        && ok "Gaming: $fp installed" \
-                        || warn "Gaming: $fp install failed"
-                else
-                    ok "Gaming: $fp (present)"
-                fi
-            done
-        fi
 
     if [[ -x /etc/profile.d/niello-defaults.sh ]]; then
         bash /etc/profile.d/niello-defaults.sh

@@ -70,13 +70,13 @@ Niello's own projects are named for metals, alloys, and metalworking — niello 
 
 ## Under the hood
 
-- **Base:** `quay.io/fedora/fedora-bootc:44`, with RPM Fusion and Terra repositories, the full codec stack, and curated hardware enablement (Wi-Fi/WWAN firmware including Intel BE200, Bluetooth, bolt, CUPS, ModemManager, switcheroo-control) found by diffing against a working install on the target hardware.
-- **Performance:** zram swap (the system runs with no physical swap), ananicy-cpp with CachyOS rules to keep runaway processes from starving the desktop, and gaming sysctls in the NVIDIA variant.
+- **Base:** `quay.io/fedora/fedora-bootc:44`, with RPM Fusion and Terra repositories, the full codec stack, and curated hardware enablement (Wi-Fi/WWAN firmware including Intel BE200, Bluetooth, bolt, CUPS, switcheroo-control) found by diffing against a working install on the target hardware.
+- **Performance:** a deliberate memory policy (full-RAM zram with a resident limit plus its companion sysctls, tuned earlyoom as the one OOM killer), systemd cgroup weights and MemoryLow protecting the session while background update work is contained and AC-only, power-profiles-daemon owning the platform profile, capped journal/coredumps, and gaming sysctls in the NVIDIA variant. The Surface variant adds the Intel VAAPI driver and an explicit 120 Hz + VRR panel config.
 - **Networking:** NetworkManager exclusively, firewalld enabled with the Tailscale interface trusted, and **Tailscale baked into the image** from its official Fedora repo — `sudo tailscale up` just works, no layering.
 - **Input automation:** ydotool is installed with its daemon configured for a shared socket, which is what lets Flux operate GUI elements.
 - **Smart cards:** pcscd and the OpenSC stack are present, with `just` recipes for CAC status and certificates.
-- **Shell:** zsh with Oh My Zsh and powerlevel10k, templated in the image (starship is also available). The user session PATH includes Homebrew by default via an `environment.d` drop-in, so session services and plugins can find brew-installed tools.
-- **Apps:** Flatpak with Flathub, and a curated default set installed system-wide at build time (VS Code, Flatseal, Loupe, Papers, File Roller, DistroShelf, Déjà Dup, Spotify, Equibop, LibreOffice, and GNOME utilities). Homebrew delivers the CLI side: the Niello tools plus lazygit, gh, atuin, tmux, neovim, eza, fd, bat, zoxide, mise, direnv, and more, all provisioned by `niello-init`.
+- **Shell:** zsh with Oh My Zsh and powerlevel10k, templated in the image. The user session PATH includes Homebrew by default via an `environment.d` drop-in, so session services and plugins can find brew-installed tools.
+- **Apps:** Flatpak with Flathub, and a curated default set installed system-wide at build time (VS Code, Flatseal, Loupe, Papers, File Roller, DistroShelf, Déjà Dup, Spotify, Equibop, LibreOffice, and GNOME utilities). Shell-critical CLI (fzf, eza, bat, zoxide, ripgrep, dust, yazi) is baked in once; Homebrew delivers the Niello tools plus gh, jq, neovim, and openconnect, provisioned by `niello-init`. Everything else is a distrobox away, on demand rather than auto-installed.
 - **Containers:** distrobox is a first-class citizen — on an immutable OS, anything that would traditionally be layered goes in a box instead.
 
 ## Images

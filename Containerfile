@@ -113,7 +113,6 @@ RUN dnf install -y --skip-broken --nogpgcheck --repofrompath 'terra,https://repo
 RUN dnf install -y \
     niri \
     alacritty \
-    swaybg \
     earlyoom \
     okular \
     android-tools \
@@ -125,7 +124,6 @@ RUN dnf install -y \
     zsh \
     git \
     just \
-    fuzzel \
     xdg-user-dirs \
     xdg-utils \
     newt \
@@ -215,14 +213,8 @@ COPY config/optimization/etc/ /etc/
 # arrays that do not exist.
 RUN systemctl mask systemd-oomd.service raid-check.timer
 
-# xremap — key remapping tool for Linux (https://github.com/xremap/xremap).
-# Not packaged for Fedora — it's a Rust project distributed via cargo or
-# prebuilt GitHub release binaries only. Installed here via cargo since a
-# Rust toolchain is expected on this image; swap for a curl'd release
-# binary if that's not baked in yet at this point in the build.
-RUN dnf install -y cargo && \
-    cargo install xremap --locked --root /usr/local && \
-    dnf remove -y cargo || true
+# xremap removed Dec 10, 2026: cargo-compiled on every image build,
+# zero history, no config, no unit, no caller. Distrobox if ever wanted.
 
 # ══════════════════════════════════════════════════════════════
 # NETWORKING + BLUETOOTH — Noctalia is UI-only, needs real daemons
@@ -287,17 +279,13 @@ RUN dnf install -y --skip-broken \
     plymouth-plugin-two-step \
     plymouth-plugin-label \
     plymouth-theme-spinner \
-    ModemManager \
     NetworkManager-bluetooth \
     NetworkManager-wifi \
-    NetworkManager-wwan \
     NetworkManager-openvpn \
     NetworkManager-openconnect \
     NetworkManager-ssh \
     NetworkManager-vpnc \
-    alsa-utils \
     alsa-ucm \
-    avahi-tools \
     bluez-obexd \
     bolt \
     cups \
@@ -308,7 +296,6 @@ RUN dnf install -y --skip-broken \
     switcheroo-control \
     pipewire-utils \
     pipewire-gstreamer \
-    ImageMagick \
     LibRaw \
     SDL3_image \
     SDL3_ttf \
@@ -317,12 +304,12 @@ RUN dnf install -y --skip-broken \
     gstreamer1-plugins-bad-free \
     gstreamer1-plugins-ugly-free \
     gstreamer1-plugin-libav \
-    gstreamer1-plugin-dav1d \
-    autoconf \
-    automake \
-    bison \
-    flex \
-    libtool
+    gstreamer1-plugin-dav1d
+# Dropped Dec 10, 2026 (zero history/caller, distrobox on demand):
+# ModemManager + NetworkManager-wwan (no WWAN), alsa-utils (PipeWire/
+# wpctl is the live path), avahi-tools (avahi DAEMON stays - printer
+# mDNS discovery), ImageMagick. autoconf/automake/bison/flex/libtool
+# moved to the build-deps block and removed with the toolchain.
 
 # ══════════════════════════════════════════════════════════════
 # ── XDG DESKTOP PORTAL — required for Flatpak sandboxing, screen share,
@@ -477,29 +464,19 @@ RUN dnf install -y --skip-broken nemo
 # ══════════════════════════════════════════════════════════════
 RUN dnf install -y webkitgtk6.0
 
-# ══════════════════════════════════════════════════════════════
-# BACKUP BROWSER — until Iron is complete
-# ══════════════════════════════════════════════════════════════
-RUN dnf install -y qutebrowser
-# qutebrowser: vim-keybind, QtWebEngine-based. Alternative: Nyxt (Lisp/keyboard-driven,
-# already configured with Noctalia theming + Linkding + 1Password CLI per prior work)
+# qutebrowser removed Dec 10, 2026: zero history, QtWebEngine weight,
+# still the stale shipped MIME default while Iron is the real browser
+# (Firefox Flatpak is the live backup). Defaults now point at Iron.
 
-# ══════════════════════════════════════════════════════════════
-# SCREENSHOT / CLIPBOARD / IDLE / LOCK
-# ══════════════════════════════════════════════════════════════
-RUN dnf install -y \
-    grim \
-    slurp \
-    cliphist \
-    swayidle \
-    swaylock
+# grim/slurp/cliphist/swayidle/swaylock/swaybg removed Dec 10, 2026:
+# Noctalia owns clipboard, lock, session and wallpaper; these had no
+# keybinds, no units, zero history.
 
 # ══════════════════════════════════════════════════════════════
 # USB AUTOMOUNT / IMAGE VIEWER
 # ══════════════════════════════════════════════════════════════
-RUN dnf install -y \
-    udiskie \
-    imv
+RUN dnf install -y udiskie
+# imv removed Dec 10, 2026: zero history; Loupe Flatpak is the viewer.
 
 # ══════════════════════════════════════════════════════════════
 # FONTS — Nerd Font for Noctalia/Waybar icon glyphs
@@ -524,7 +501,6 @@ RUN dnf install -y --skip-broken \
     nss-tools \
     p11-kit \
     p11-kit-server \
-    gnutls-utils \
     openssl \
     unzip && \
     mkdir -p /etc/pkcs11/modules && \
@@ -583,26 +559,21 @@ RUN dnf install -y \
     eza \
     bat \
     zoxide \
-    btop \
-    fd-find \
     ripgrep \
     python3 \
     python3-pip \
-    python3-virtualenv \
-    tesseract \
-    tesseract-langpack-eng \
-    poppler-utils \
-    odt2txt \
-    npm \
-    pnpm \
-    dust \
-    procs \
-    uutils-coreutils \
-    vim-common
+    dust
+# Cut Dec 10, 2026 on history evidence (8,273 lines, no callers in live
+# config or aktools; distrobox/brew on demand): btop, fd-find (rg is
+# used, fd is not), python3-virtualenv (python3 -m venv is built in),
+# tesseract + eng, poppler-utils, odt2txt, npm + pnpm (pnpm's only job
+# was pake-cli, also cut; Node lives in distrobox), procs,
+# uutils-coreutils (never put ahead of GNU), vim-common (neovim is the
+# editor). Kept on evidence: pip (used), ripgrep, dust (sole disk tool),
+# and the shell-critical fzf/eza/bat/zoxide - image copies only now,
+# niello-init no longer brew-duplicates them.
 
-# ── Pake CLI — installed at runtime via niello-init (user-writable) ──
-# pake-cli needs to write src-tauri/target/ at runtime, so it's installed
-# as the user via niello-init, not baked into the image as root.
+# pake-cli cut Dec 10, 2026: tried, no app kept, sole reason pnpm existed.
 
 RUN sed -i 's|^SHELL=.*|SHELL=/bin/zsh|' /etc/default/useradd 2>/dev/null || \
     echo 'SHELL=/bin/zsh' >> /etc/default/useradd
@@ -960,18 +931,7 @@ RUN chmod +x /etc/greetd/noctalia-greeter-launch.sh
 RUN systemctl disable gdm 2>/dev/null || true
 RUN systemctl enable greetd 2>/dev/null || true
 
-# ── nirinit ──────────────────────────────────────────────────
-RUN curl -fsSL \
-    https://github.com/amaanq/nirinit/releases/download/v0.2.2/nirinit-x86_64-linux.tar.gz \
-    -o /tmp/nirinit.tar.gz && \
-    mkdir -p /tmp/nirinit-extract && \
-    tar xzf /tmp/nirinit.tar.gz -C /tmp/nirinit-extract && \
-    NIRINIT_PATH=$(find /tmp/nirinit-extract -type f -name nirinit 2>/dev/null | head -1) && \
-    if [[ -n "$NIRINIT_PATH" ]]; then \
-        mv "$NIRINIT_PATH" /usr/local/bin/nirinit && \
-        chmod +x /usr/local/bin/nirinit; \
-    fi && \
-    rm -rf /tmp/nirinit*
+# nirinit removed Dec 10, 2026: curl'd in, never invoked anywhere.
 
 # ══════════════════════════════════════════════════════════════
 # FIRST-BOOT USER CREATION WIZARD

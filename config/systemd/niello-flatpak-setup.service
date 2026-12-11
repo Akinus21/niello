@@ -1,6 +1,12 @@
 [Unit]
 Description=Niello Flatpak Initial Setup (Flathub remote)
-After=local-fs.target NetworkManager.service
+After=local-fs.target NetworkManager.service multi-user.target
+# After=multi-user.target is load-bearing (Dec 10, 2026 wedge
+# audit, verified live): without explicit ordering, a unit in a
+# target's .wants is implicitly Before= that target, so this
+# up-to-3-minute network retry loop was ordered Before=
+# multi-user.target despite the "never hold the login screen"
+# intent below. Same trap as niello-init.service.
 Requires=local-fs.target
 # No Wants=/After= network-online.target (Dec 10, 2026): live critical
 # chain showed 14.4s of an 18.9s userspace boot spent in

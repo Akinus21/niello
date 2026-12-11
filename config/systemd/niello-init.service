@@ -1,17 +1,39 @@
 [Unit]
 Description=Niello dependency check, install, and update pass
+# STRUCTURAL, do not remove (Dec 10, 2026, second session wedge):
+# a unit pulled in by a target's .wants is implicitly ordered
+# Before= that target unless it carries explicit ordering. This
+# oneshot used to be WantedBy=default.target and
+# graphical-session.target with no ordering at all, so systemd
+# ordered it Before= both: the whole session (Noctalia, flux-tray,
+# portal, every autostart app) waited for a brew/flatpak/distrobox
+# install pass, and any hang in the pass took the desktop down.
+# Dec 7 that was an iron --version probe; Dec 10 the pass itself
+# deadlocked on a synchronous `systemctl --user enable --now
+# xdg-desktop-portal` (the portal is ordered after
+# graphical-session.target, which was waiting for this unit).
+# After=graphical-session.target is the explicit ordering that
+# suppresses the implicit Before=: the session comes up first,
+# then the pass runs inside it. Same pattern as noctalia.service
+# and cac-init.service. No default.target want either: with linger
+# that fired pre-login at boot, still Before=default.target, and
+# its graphical steps could never run anyway. Login pass plus the
+# midnight timer is the whole trigger set. Ordering does not pull
+# units in, so the nightly timer still runs the pass logged out.
+After=graphical-session.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/niello-init
 Environment=NIELLO_INIT_FOREGROUND=1
+# Backstop only: the structural fix above and the per-step timeouts
+# inside the script are the real protection. First login can
+# legitimately spend a long time on Homebrew plus LibreOffice,
+# Spotify and VS Code flatpaks over a slow link, so this is generous
+# on purpose; it exists so a true hang self-terminates instead of
+# holding the lock file forever. Was infinity (oneshot default;
+# Fedora's 10-timeout-abort.conf only sets TimeoutStopFailureMode).
+TimeoutStartSec=4h
 
 [Install]
-WantedBy=default.target
-# Also run at graphical login. With linger enabled the user
-# manager (and default.target) starts at boot, so a default.target
-# run happens pre-login and its graphical-session-gated steps
-# (keyring unlock prompt) can never fire. The graphical-session
-# want produces the real at-login pass; the script is idempotent
-# and its graphical steps self-gate on the target being active.
 WantedBy=graphical-session.target

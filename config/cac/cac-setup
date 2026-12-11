@@ -17,17 +17,26 @@ warn() { echo "!  CAC: $1"; }
 
 # ── Pre-flight: ensure user is in pcscd group ────────────────────────────────
 if ! groups "$USER" 2>/dev/null | grep -qw pcscd; then
-    sudo usermod -aG pcscd "$USER" 2>/dev/null \
+    sudo -n usermod -aG pcscd "$USER" 2>/dev/null \
         && log "added $USER to pcscd group (re-login required for group take effect)" \
         || warn "could not add $USER to pcscd group"
 fi
 
 # ── pcscd — enable socket (hotplug-aware) + service ────────────────────────
-log "enabling pcscd..."
-systemctl enable --now pcscd.socket 2>/dev/null \
-    && ok "pcscd.socket enabled" \
-    || { systemctl enable --now pcscd 2>/dev/null \
-         && ok "pcscd.service enabled"; }
+# Only when it is not already enabled, non-blocking, and bounded:
+# a synchronous system systemctl can sit on a polkit prompt nobody
+# is looking at, and this script runs inside the niello-init pass
+# (Dec 10, 2026 wedge audit). sudo in this file is -n for the same
+# reason: no step here may wait on a human.
+if systemctl is-enabled pcscd.socket &>/dev/null; then
+    ok "pcscd.socket already enabled"
+else
+    log "enabling pcscd..."
+    timeout 30 systemctl --no-block enable --now pcscd.socket 2>/dev/null \
+        && ok "pcscd.socket enabled" \
+        || { timeout 30 systemctl --no-block enable --now pcscd 2>/dev/null \
+             && ok "pcscd.service enabled"; }
+fi
 sleep 2
 
 # ── GnuPG scdaemon — disable CCID so gpg doesn't steal the card from pcscd ─
@@ -47,7 +56,7 @@ if [[ -f /etc/pkcs11/modules/opensc.module ]]; then
 else
     log "p11-kit: registering OpenSC module..."
     if [[ -n "$OPENSCLIB" ]]; then
-        sudo tee /etc/pkcs11/modules/opensc.module > /dev/null << PKCS11CONF
+        sudo -n tee /etc/pkcs11/modules/opensc.module > /dev/null << PKCS11CONF
 module: $OPENSCLIB
 critical: no
 PKCS11CONF
@@ -98,7 +107,7 @@ if command -v flatpak &>/dev/null; then
     FLATPAK_FIREFOX_ID=$(flatpak list --app 2>/dev/null | grep -i firefox | awk '{print $1}' | head -1)
     if [[ -n "$FLATPAK_FIREFOX_ID" ]]; then
         log "configuring Flatpak Firefox..."
-        flatpak run --command=bash "$FLATPAK_FIREFOX_ID" -c \
+        timeout --kill-after=30 300 flatpak run --command=bash "$FLATPAK_FIREFOX_ID" -c \
             'if [ ! -d "$HOME/.pki/nssdb" ]; then mkdir -p "$HOME/.pki/nssdb"; certutil -d sql:"$HOME/.pki/nssdb" -N --empty-password 2>/dev/null; fi
              OPENSC_LIB=$(find /usr/lib -name "opensc-pkcs11.so" 2>/dev/null | head -1)
              if [ -n "$OPENSC_LIB" ]; then
@@ -132,7 +141,7 @@ fi
 # System-wide NSS db for Chrome/Chromium:
 if [[ -d /etc/pki/nssdb ]] && [[ -n "$OPENSCLIB" ]]; then
     if ! modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC"; then
-        sudo modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
+        sudo -n modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
             -libfile "$OPENSCLIB" -mechanisms FRIENDLY 2>/dev/null \
             && ok "System NSS: OpenSC registered" \
             || warn "System NSS: modutil failed"
@@ -177,7 +186,7 @@ fi
 # ── Verify card is readable ──────────────────────────────────────────────────
 if command -v pkcs15-tool &>/dev/null; then
     sleep 1
-    CERTS=$(pkcs15-tool --list-certificates 2>/dev/null | grep -c "X.509 Certificate" || echo "0")
+    CERTS=$(timeout 30 pkcs15-tool --list-certificates 2>/dev/null | grep -c "X.509 Certificate" || echo "0")
     if [[ "$CERTS" -gt 0 ]]; then
         ok "card readable — $CERTS certificate(s) found"
     else

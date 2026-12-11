@@ -39,6 +39,17 @@ log()  { echo "➜  $1"; }
 ok()   { echo "✔  $1"; }
 warn() { echo "!  $1"; }
 
+# Every external step in this pass is bounded (Dec 10, 2026). The
+# pass no longer sits in the session's critical path (see
+# niello-init.service), but an unbounded brew/flatpak/git step can
+# still hold the lock file for hours and silently eat every later
+# run. Generous ceilings: they exist to kill hangs, not slow links.
+# And no step may ever wait on a human: git gets no credential
+# prompt, sudo is -n, systemctl starts are --no-block, zenity
+# dialogs time out.
+export GIT_TERMINAL_PROMPT=0
+bounded() { local secs="$1"; shift; timeout --kill-after=30 "$secs" "$@"; }
+
 # ── First-run tracking helpers ────────────────────────────────────────────────
 is_installed() {
     local item="$1"
@@ -93,7 +104,7 @@ show_error() {
         notify-send -u critical -a Niello -c device "$title" "$msg" 2>/dev/null || true
     fi
     if require_zenity; then
-        zenity --error --title="$title" --text="$msg" --no-wrap --width=400 2>/dev/null || true
+        zenity --error --timeout=60 --title="$title" --text="$msg" --no-wrap --width=400 2>/dev/null || true
     fi
 }
 
@@ -119,7 +130,7 @@ maybe_prompt_keyring_unlock() {
     [[ -e "$marker" ]] && return 0
     : > "$marker" 2>/dev/null || return 0
     local pw=""
-    pw=$(zenity --password --title="Unlock Keyring" \
+    pw=$(zenity --password --timeout=300 --title="Unlock Keyring" \
         --text="Autologin is on, so your login keyring is still locked.\nEnter your password to unlock it for this session:" \
         --width=400 2>/dev/null) || pw=""
     if [[ -n "$pw" ]]; then
@@ -169,7 +180,7 @@ bootstrap_brew() {
         warn "Homebrew: refusing to install as root — skipping (this should only run as a normal user)"
         return 1
     fi
-    if NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" 2>>"$NIELLO_LOG"; then
+    if bounded 1800 env NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL --connect-timeout 15 --max-time 120 https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" 2>>"$NIELLO_LOG"; then
         if [[ -d "/home/linuxbrew/.linuxbrew/bin" ]]; then
             export PATH="/home/linuxbrew/.linuxbrew/bin:$PATH"
         elif [[ -d "$HOME/.linuxbrew/bin" ]]; then
@@ -190,14 +201,14 @@ brew_ensure() {
         brew list --cask "$pkg" &>/dev/null 2>&1 \
             && ok "brew cask: $pkg (present)" \
             || { log "brew cask: installing $pkg...";
-                 brew install --cask "$pkg" 2>/dev/null \
+                 bounded 1800 brew install --cask "$pkg" 2>/dev/null \
                      && ok "brew cask: $pkg installed" \
                      || warn "brew cask: $pkg failed"; }
     else
         brew list --formula "$pkg" &>/dev/null 2>&1 \
             && ok "brew: $pkg (present)" \
             || { log "brew: installing $pkg...";
-                 brew install "$pkg" 2>/dev/null \
+                 bounded 1800 brew install "$pkg" 2>/dev/null \
                      && ok "brew: $pkg installed" \
                      || warn "brew: $pkg failed"; }
     fi
@@ -213,7 +224,7 @@ install_binary() {
     log "$name: installing from $url..."
     local tmp
     tmp=$(mktemp)
-    if curl -fsSL "$url" -o "$tmp" 2>/dev/null; then
+    if curl -fsSL --connect-timeout 15 --max-time 600 "$url" -o "$tmp" 2>/dev/null; then
         local dest_dir; dest_dir=$(dirname "$dest"); mkdir -p "$dest_dir"
         install -m "$mode" "$tmp" "$dest" 2>/dev/null \
             && { rm -f "$tmp"; ok "$name: installed to $dest"; return 0; } \
@@ -273,7 +284,7 @@ main() {
     systemctl --user reset-failed 2>/dev/null || true
 
     if systemctl --user is-enabled noctalia-gtk 2>/dev/null; then
-        systemctl --user disable --now noctalia-gtk 2>/dev/null || true
+        systemctl --user --no-block disable --now noctalia-gtk 2>/dev/null || true
         warn "Cleanup: old noctalia-gtk service disabled"
     fi
     rm -f "$HOME/.config/systemd/user/noctalia-gtk.service"
@@ -284,7 +295,7 @@ main() {
         ln -sf /etc/systemd/user/niello-udiskie.service \
             "$HOME/.config/systemd/user/niello-udiskie.service" 2>/dev/null || true
         systemctl --user daemon-reload 2>/dev/null || true
-        systemctl --user enable --now niello-udiskie 2>/dev/null || true
+        systemctl --user --no-block enable --now niello-udiskie 2>/dev/null || true
     fi
 
     rm -f "$HOME/.config/noctalia/purple-haze.json"
@@ -296,6 +307,19 @@ main() {
     rm -rf "$NIELLO_STATE_DIR/tmp" 2>/dev/null || true
 
     sync_skel ".config/systemd/user/niello-init.service"
+    # Migration, Dec 10, 2026 session wedge: existing accounts carry
+    # a default.target.wants symlink from the old [Install], and a
+    # stale symlink pulls the unit in no matter what the unit file
+    # now says. sync_skel above already replaced the home unit copy
+    # with the After=graphical-session.target version; drop the old
+    # want and reload so the next login uses the new ordering. (The
+    # transitional boot itself is covered by the critical-path guard
+    # at the bottom of this script.)
+    if [[ -L "$HOME/.config/systemd/user/default.target.wants/niello-init.service" ]]; then
+        rm -f "$HOME/.config/systemd/user/default.target.wants/niello-init.service"
+        systemctl --user daemon-reload 2>/dev/null || true
+        ok "niello-init.service: default.target want removed (session no longer waits on the install pass)"
+    fi
     if [[ -f /etc/skel/.config/systemd/user/niello-init.service ]] && \
        [[ ! -f "$HOME/.config/systemd/user/niello-init.service" ]]; then
         cp /etc/skel/.config/systemd/user/niello-init.service \
@@ -318,7 +342,7 @@ main() {
            || warn "niello-init.timer: failed to copy"
     fi
     if ! systemctl --user is-enabled niello-init.timer 2>/dev/null; then
-        systemctl --user enable --now niello-init.timer 2>/dev/null \
+        systemctl --user --no-block enable --now niello-init.timer 2>/dev/null \
             && ok "niello-init.timer: enabled (midnight nightly)" \
             || warn "niello-init.timer: enable failed"
     fi
@@ -369,7 +393,7 @@ fi
         warn "Homebrew not found — skipping brew packages"
     else
         log "--- Homebrew (updating) ---"
-        brew update 2>/dev/null && brew upgrade 2>/dev/null || true
+        bounded 1800 brew update 2>/dev/null && bounded 3600 brew upgrade 2>/dev/null || true
         ok "Homebrew: up to date"
 
         log "--- Core components (Corten, Iron, Anvil, Slag) ---"
@@ -377,7 +401,7 @@ fi
             ok "Corten: present ($(brew_version akinus21/tap/corten))"
         else
             warn "Corten: missing — reinstalling..."
-            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+            bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/corten"
         fi
@@ -391,7 +415,7 @@ fi
             ok "Anvil: present ($(brew_version akinus21/tap/anvil))"
         else
             warn "Anvil: missing — reinstalling..."
-            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+            bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/anvil"
         fi
@@ -404,7 +428,7 @@ fi
             ok "akclip: present ($(brew_version akinus21/tap/akclip)) — formula not yet renamed to slag"
         else
             warn "Slag/akclip: missing — reinstalling..."
-            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+            bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/slag" \
                 || brew_ensure "akinus21/tap/akclip"
@@ -413,7 +437,7 @@ fi
             ok "Patina: present"
         else
             warn "Patina: missing — reinstalling..."
-            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+            bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/patina"
         fi
@@ -423,13 +447,13 @@ fi
             ok "Niello Settings CLI: present"
         else
             warn "Niello Settings CLI: missing — reinstalling..."
-            brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+            bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/niello-settings"
         fi
 
         log "--- Homebrew (checking all packages) ---"
-        brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+        bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
             2>/dev/null || warn "brew: tap akinus21/tap failed"
             # Slimmed Dec 10, 2026 on history evidence (8,273 lines,
             # no callers in live config or aktools). Cut, distrobox or
@@ -454,7 +478,7 @@ fi
                            mise trash-cli ugrep podman-tui fd eza bat \
                            zoxide yazi dust; do
                     if brew list --formula "$pkg" &>/dev/null; then
-                        brew uninstall "$pkg" 2>/dev/null \
+                        bounded 600 brew uninstall "$pkg" 2>/dev/null \
                             && ok "brew: $pkg uninstalled (slim-down)" \
                             || warn "brew: $pkg kept (uninstall refused)"
                     fi
@@ -462,7 +486,7 @@ fi
                 if brew list --formula zsh &>/dev/null; then
                     case "$(getent passwd "$USER" | cut -d: -f7)" in
                         *linuxbrew*|*.homebrew*) warn "brew: zsh kept (it is the login shell)" ;;
-                        *) brew uninstall zsh 2>/dev/null \
+                        *) bounded 600 brew uninstall zsh 2>/dev/null \
                                && ok "brew: zsh uninstalled (image copy is the shell)" \
                                || warn "brew: zsh kept (uninstall refused)" ;;
                     esac
@@ -608,7 +632,7 @@ IRONEOF
                 # dbus-broker does not rescan the user services dir
                 # mid-session; without this the new name is not
                 # activatable until the next login.
-                gdbus call --session --dest org.freedesktop.DBus \
+                gdbus call --timeout 10 --session --dest org.freedesktop.DBus \
                     --object-path /org/freedesktop/DBus \
                     --method org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
             else
@@ -635,13 +659,13 @@ IRONEOF
             log "--- AKTools modules ---"
             if command -v aktools >/dev/null 2>&1; then
                 log "AKTools: upgrading..."
-                aktools upgrade 2>/dev/null && ok "AKTools: upgraded" || warn "AKTools: upgrade failed"
+                bounded 900 aktools upgrade 2>/dev/null && ok "AKTools: upgraded" || warn "AKTools: upgrade failed"
 
                 log "AKTools: installing niello module..."
-                aktools install-mod niello 2>/dev/null && ok "AKTools: niello module installed" || warn "AKTools: niello module failed"
+                bounded 900 aktools install-mod niello 2>/dev/null && ok "AKTools: niello module installed" || warn "AKTools: niello module failed"
 
                 log "AKTools: installing noctalia module..."
-                aktools install-mod noctalia 2>/dev/null && ok "AKTools: noctalia module installed" || warn "AKTools: noctalia module failed"
+                bounded 900 aktools install-mod noctalia 2>/dev/null && ok "AKTools: noctalia module installed" || warn "AKTools: noctalia module failed"
             else
                 warn "AKTools: not found after brew — skipping module install"
             fi
@@ -652,7 +676,7 @@ IRONEOF
     log "--- Bluefin CLI ---"
     if command -v ujust >/dev/null 2>&1; then
         log "Running ujust bluefin-cli..."
-        ujust bluefin-cli 2>&1 | tail -20 >> "$NIELLO_LOG" && \
+        bounded 900 ujust bluefin-cli 2>&1 | tail -20 >> "$NIELLO_LOG" && \
             ok "Bluefin CLI: ujust bluefin-cli completed" || \
             warn "Bluefin CLI: ujust bluefin-cli failed"
     else
@@ -661,14 +685,14 @@ IRONEOF
 
     log "--- Distrobox ---"
     if command -v distrobox >/dev/null 2>&1; then
-        DISTROBOX_LIST=$(distrobox list --no-color 2>/dev/null | tail -n +2 | awk -F'|' '{gsub(/ /,"",$2); print $2}')
+        DISTROBOX_LIST=$(bounded 120 distrobox list --no-color 2>/dev/null | tail -n +2 | awk -F'|' '{gsub(/ /,"",$2); print $2}')
         if [[ -z "$DISTROBOX_LIST" ]]; then
             ok "Distrobox: no containers to update"
         else
             while IFS= read -r box; do
                 [[ -z "$box" ]] && continue
                 log "Distrobox: upgrading $box..."
-                distrobox upgrade "$box" 2>&1 | tail -10 >> "$NIELLO_LOG" \
+                bounded 3600 distrobox upgrade "$box" 2>&1 | tail -10 >> "$NIELLO_LOG" \
                     && ok "Distrobox: $box updated" \
                     || warn "Distrobox: $box update failed"
             done <<< "$DISTROBOX_LIST"
@@ -679,7 +703,7 @@ IRONEOF
 
     log "--- System update status (bootc) ---"
     if command -v bootc >/dev/null 2>&1; then
-        BOOTC_STATUS=$(bootc status --format json 2>/dev/null)
+        BOOTC_STATUS=$(bounded 30 bootc status --format json 2>/dev/null)
         if [[ -n "$BOOTC_STATUS" ]]; then
             STAGED=$(echo "$BOOTC_STATUS" | python3 -c "import json,sys; d=json.load(sys.stdin); print('yes' if d.get('status',{}).get('staged') else 'no')" 2>/dev/null || echo "unknown")
             if [[ "$STAGED" == "yes" ]]; then
@@ -707,19 +731,19 @@ IRONEOF
     fi
 
     log "--- Flatpak ---"
-    flatpak remote-add --user --if-not-exists flathub \
+    bounded 300 flatpak remote-add --user --if-not-exists flathub \
         https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null \
         && ok "flathub remote present" \
         || warn "flathub remote-add failed"
 
     log "--- Flatpak (updating) ---"
-    flatpak update --user -y 2>/dev/null || true
+    bounded 3600 flatpak update --user -y 2>/dev/null || true
     ok "Flatpak: up to date"
 
     log "--- Flatpak (checking all packages) ---"
         if ! flatpak list --user --app 2>/dev/null | grep -q "org.libreoffice.LibreOffice"; then
             log "Installing LibreOffice..."
-            flatpak install --user -y flathub org.libreoffice.LibreOffice 2>&1 \
+            bounded 3600 flatpak install --user -y flathub org.libreoffice.LibreOffice 2>&1 \
                 && ok "LibreOffice installed" \
                 || warn "LibreOffice install failed"
         else
@@ -739,7 +763,7 @@ IRONEOF
         for fp in "${EXTRA_DATA_FLATPAKS[@]}"; do
             if ! flatpak list --user --app 2>/dev/null | grep -q "$fp"; then
                 log "Installing $fp..."
-                flatpak install --user -y flathub "$fp" 2>&1 \
+                bounded 3600 flatpak install --user -y flathub "$fp" 2>&1 \
                     && ok "$fp installed" \
                     || warn "$fp install failed"
             else
@@ -761,17 +785,17 @@ IRONEOF
             warn "xdg-desktop-portal: binary not found at /usr/libexec"
         fi
     fi
-    if systemctl --user list-unit-files &>/dev/null 2>&1; then
-        if systemctl --user is-active --quiet xdg-desktop-portal.service 2>/dev/null; then
-            ok "xdg-desktop-portal: user service active"
-        else
-            log "xdg-desktop-portal: starting user service..."
-            systemctl --user enable --now xdg-desktop-portal.service 2>/dev/null \
-                && ok "xdg-desktop-portal: user service enabled" \
-                || warn "xdg-desktop-portal: user service failed to start"
-        fi
+    # Report only, NEVER start it from here. xdg-desktop-portal is a
+    # static, D-Bus-activated unit ordered After=
+    # graphical-session.target; it needs no enabling and no starting.
+    # The old synchronous `systemctl --user enable --now` here is
+    # what deadlocked the Dec 10, 2026 login: this pass waited for
+    # the portal, the portal waited for graphical-session.target,
+    # and the target waited for this pass.
+    if systemctl --user is-active --quiet xdg-desktop-portal.service 2>/dev/null; then
+        ok "xdg-desktop-portal: user service active"
     else
-        warn "xdg-desktop-portal: user systemd not available"
+        ok "xdg-desktop-portal: not running yet (D-Bus will activate it on demand)"
     fi
 
     if [[ -x /etc/profile.d/niello-defaults.sh ]]; then
@@ -782,7 +806,7 @@ IRONEOF
         log "--- Gaming setup ---"
 
         if getent group gamemode &>/dev/null; then
-            sudo usermod -aG gamemode "$USER" 2>/dev/null \
+            sudo -n usermod -aG gamemode "$USER" 2>/dev/null \
                 && ok "gamemode: $USER added to group" \
                 || warn "gamemode: failed to add $USER to group"
         else
@@ -798,7 +822,7 @@ IRONEOF
         for fp in "${GAMING_FLATPAKS[@]}"; do
             if ! flatpak list --user --app 2>/dev/null | grep -q "$fp"; then
                 log "Gaming: installing $fp..."
-                flatpak install --user -y flathub "$fp" 2>&1 \
+                bounded 3600 flatpak install --user -y flathub "$fp" 2>&1 \
                     && ok "Gaming: $fp installed" \
                     || warn "Gaming: $fp install failed"
             else
@@ -812,9 +836,9 @@ IRONEOF
     log "--- CAC setup ---"
     CAC_SETUP="/etc/skel/.local/bin/cac-setup"
     if [[ -x "$CAC_SETUP" ]]; then
-        bash "$CAC_SETUP" && ok "CAC setup complete" || warn "CAC setup failed"
+        bounded 900 bash "$CAC_SETUP" && ok "CAC setup complete" || warn "CAC setup failed"
     elif [[ -f "$CAC_SETUP" ]]; then
-        chmod +x "$CAC_SETUP" && bash "$CAC_SETUP" && ok "CAC setup complete" || warn "CAC setup failed"
+        chmod +x "$CAC_SETUP" && bounded 900 bash "$CAC_SETUP" && ok "CAC setup complete" || warn "CAC setup failed"
     else
         warn "cac-setup not found in skel — skipping"
     fi
@@ -831,7 +855,7 @@ IRONEOF
     log "--- Zsh + Oh-My-Zsh ---"
     if ! command -v zsh &>/dev/null; then
         if require_brew; then
-            brew install zsh 2>/dev/null && ok "Zsh: installed" \
+            bounded 1800 brew install zsh 2>/dev/null && ok "Zsh: installed" \
                 || warn "Zsh: brew install failed"
         else
             warn "Zsh: not found and brew unavailable"
@@ -847,13 +871,13 @@ IRONEOF
     if is_installed "oh-my-zsh" && [[ "$FORCE_INSTALL" != "true" ]]; then
         log "--- OMZ (updating plugins) ---"
         for dir in "$OMZ_PLUGINS"/* "$OMZ_THEMES"/*; do
-            [[ -d "$dir/.git" ]] && (cd "$dir" && git pull --ff-only 2>/dev/null) || true
+            [[ -d "$dir/.git" ]] && (cd "$dir" && bounded 300 git pull --ff-only 2>/dev/null) || true
         done
         ok "OMZ: up to date"
     else
         if [[ ! -d "$OMZ/.git" ]]; then
             log "OMZ: base directory missing — cloning..."
-            git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$OMZ" 2>/dev/null \
+            bounded 600 git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$OMZ" 2>/dev/null \
                 && ok "OMZ: oh-my-zsh installed" \
                 || warn "OMZ: oh-my-zsh clone failed"
         else
@@ -865,7 +889,7 @@ IRONEOF
         for plugin in zsh-autosuggestions zsh-syntax-highlighting zsh-completions; do
             if [[ ! -d "$OMZ_PLUGINS/$plugin" ]]; then
                 log "OMZ: cloning $plugin..."
-                git clone --depth=1 "https://github.com/zsh-users/$plugin.git" \
+                bounded 600 git clone --depth=1 "https://github.com/zsh-users/$plugin.git" \
                     "$OMZ_PLUGINS/$plugin" 2>/dev/null \
                     && ok "OMZ: $plugin installed" \
                     || warn "OMZ: $plugin clone failed"
@@ -876,7 +900,7 @@ IRONEOF
 
         if [[ ! -d "$OMZ_THEMES/powerlevel10k" ]]; then
             log "OMZ: cloning powerlevel10k..."
-            git clone --depth=1 "https://github.com/romkatv/powerlevel10k.git" \
+            bounded 600 git clone --depth=1 "https://github.com/romkatv/powerlevel10k.git" \
                 "$OMZ_THEMES/powerlevel10k" 2>/dev/null \
                 && ok "OMZ: powerlevel10k installed" \
                 || warn "OMZ: powerlevel10k clone failed"
@@ -993,7 +1017,7 @@ with open('$SETTINGS_FILE', 'w') as f:
                 # changes; this branch only runs on a change, so a
                 # wallpaper the user picked later is never overridden.
                 if command -v noctalia >/dev/null 2>&1 && pgrep -x noctalia >/dev/null 2>&1; then
-                    noctalia msg wallpaper-set "$WALLPAPER_DEST" >/dev/null 2>&1 \
+                    bounded 15 noctalia msg wallpaper-set "$WALLPAPER_DEST" >/dev/null 2>&1 \
                         && ok "Noctalia: wallpaper set active" \
                         || warn "Noctalia: wallpaper-set failed"
                 fi
@@ -1008,7 +1032,7 @@ with open('$SETTINGS_FILE', 'w') as f:
                     local GREETER_SYNCED=""
                     local try
                     for try in 1 2 3 4 5; do
-                        if WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" noctalia msg greeter-sync >/dev/null 2>&1; then
+                        if bounded 15 env WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-1}" noctalia msg greeter-sync >/dev/null 2>&1; then
                             GREETER_SYNCED=1
                             break
                         fi
@@ -1041,12 +1065,12 @@ with open('$SETTINGS_FILE', 'w') as f:
         for plugin in "${DEFAULT_PLUGINS[@]}"; do
             local PLUGIN_PATH="$PLUGINS_DIR/$plugin"
             if [[ -d "$PLUGIN_PATH/.git" ]]; then
-                (cd "$PLUGIN_PATH" && git pull --ff-only 2>/dev/null) || true
+                (cd "$PLUGIN_PATH" && bounded 300 git pull --ff-only 2>/dev/null) || true
                 ok "Noctalia plugin: $plugin (up to date)"
             else
                 log "Noctalia: reinstalling plugin '$plugin'..."
                 PLUGIN_TMP=$(mktemp -d)
-                if git clone --filter=blob:none --no-checkout --depth=1 "$PLUGINS_REPO" "$PLUGIN_TMP" 2>/dev/null; then
+                if bounded 600 git clone --filter=blob:none --no-checkout --depth=1 "$PLUGINS_REPO" "$PLUGIN_TMP" 2>/dev/null; then
                     cd "$PLUGIN_TMP" && \
                         git sparse-checkout set --no-cone "$plugin" && \
                         git checkout && \
@@ -1070,7 +1094,7 @@ with open('$SETTINGS_FILE', 'w') as f:
             else
                 log "Noctalia: installing plugin '$plugin'..."
                 PLUGIN_TMP=$(mktemp -d)
-                if git clone --filter=blob:none --no-checkout --depth=1 "$PLUGINS_REPO" "$PLUGIN_TMP" 2>/dev/null; then
+                if bounded 600 git clone --filter=blob:none --no-checkout --depth=1 "$PLUGINS_REPO" "$PLUGIN_TMP" 2>/dev/null; then
                     cd "$PLUGIN_TMP" && \
                         git sparse-checkout set --no-cone "$plugin" && \
                         git checkout && \
@@ -1092,7 +1116,7 @@ with open('$SETTINGS_FILE', 'w') as f:
         ok "Noctalia: running"
     else
         log "Noctalia: not running — attempting to start..."
-        if systemctl --user start noctalia 2>/dev/null; then
+        if systemctl --user --no-block start noctalia 2>/dev/null; then
             sleep 1
             if pgrep -x "noctalia" >/dev/null 2>&1; then
                 ok "Noctalia: started (noctalia.service)"
@@ -1140,6 +1164,36 @@ sleep 1
     fi
     log "niello-init: finished (pid $$)"
 }
+
+# Critical-path guard (Dec 10, 2026). The fixed unit is ordered
+# After=graphical-session.target, but the unit file lives in each
+# home directory: on the first boot after the image that carries
+# the fix, systemd still loads the OLD home copy, implicitly
+# ordered Before=default.target and graphical-session.target, and
+# this pass would block that one login for its full length (the
+# migration inside main() can only fix the boot after). So: if this
+# process is niello-init.service and systemd says the unit is
+# ordered before a session target, do not run the pass here at
+# all. Hand it to a transient timer 20s out, outside every
+# target's path, and exit in about a second. Once the migrated
+# unit is in place the check finds no such ordering and the pass
+# runs in place, so the guard disables itself. It also stands as
+# a permanent backstop if the ordering ever regresses.
+if [[ -n "${INVOCATION_ID:-}" && "${NIELLO_INIT_DETACHED:-}" != "1" && "${NIELLO_INIT_FOREGROUND:-}" == "1" ]]; then
+    _before=$(timeout 10 systemctl --user show niello-init.service -p Before --value 2>/dev/null || echo "")
+    case " $_before " in
+        *" graphical-session.target "*|*" default.target "*)
+            echo "niello-init: unit is ordered before a session target ($_before) - refusing to block login, detaching the pass"
+            systemd-run --user --no-block --collect \
+                --unit=niello-init-pass --on-active=20s \
+                -p Type=oneshot -p TimeoutStartSec=4h \
+                -E NIELLO_INIT_FOREGROUND=1 -E NIELLO_INIT_DETACHED=1 \
+                /usr/local/bin/niello-init "$@" 2>/dev/null \
+                || echo "niello-init: detached pass already scheduled or systemd-run failed"
+            exit 0
+            ;;
+    esac
+fi
 
 if [[ "${NIELLO_INIT_FOREGROUND:-}" != "1" ]]; then
     (

@@ -826,6 +826,11 @@ RUN mkdir -p /etc/skel/.config/systemd/user /etc/skel/.local/bin
 COPY config/systemd/niello-init.service /etc/skel/.config/systemd/user/niello-init.service
 COPY config/systemd/user/niello-init.timer /etc/skel/.config/systemd/user/niello-init.timer
 
+# niello-init.service goes in graphical-session.target.wants ONLY,
+# never default.target.wants: the unit is ordered
+# After=graphical-session.target so the install pass can never block
+# session startup (see the unit file; two live wedges, Dec 7 and
+# Dec 10, 2026, came from the implicit Before=target ordering).
 # Bake the enablement directly into skel — this is what `systemctl --user
 # enable` actually does under the hood (create these symlinks). Without
 # this, nothing starts niello-init.service on its own on a fresh account,
@@ -834,8 +839,6 @@ COPY config/systemd/user/niello-init.timer /etc/skel/.config/systemd/user/niello
 RUN mkdir -p /etc/skel/.config/systemd/user/default.target.wants \
              /etc/skel/.config/systemd/user/timers.target.wants \
              /etc/skel/.config/systemd/user/graphical-session.target.wants && \
-    ln -sf ../niello-init.service \
-        /etc/skel/.config/systemd/user/default.target.wants/niello-init.service && \
     ln -sf ../niello-init.service \
         /etc/skel/.config/systemd/user/graphical-session.target.wants/niello-init.service && \
     ln -sf ../niello-init.timer \

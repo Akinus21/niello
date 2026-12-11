@@ -2,6 +2,14 @@
 Description=Noctalia desktop shell
 After=graphical-session.target
 PartOf=graphical-session.target
+# "error: noctalia is already running" (a copy started by hand)
+# exits 1, and Restart=on-failure turned that into a restart every
+# 5s forever (seen live Dec 10, 2026, counter at 12 and climbing).
+# Ten failures inside five minutes is a loop, not a race: stop and
+# stay failed where it can be seen. A real crash still gets its
+# restarts; RestartPreventExitStatus=1 would also block those.
+StartLimitIntervalSec=5min
+StartLimitBurst=10
 
 [Service]
 Type=simple

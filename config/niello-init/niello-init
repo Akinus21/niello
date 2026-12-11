@@ -493,6 +493,20 @@ fi
                 fi
                 mark_installed "cli-slim-20261210"
             fi
+            # 1Password trap (Dec 10, 2026): NEVER install the brew
+            # 1password-cli cask here. It is not setgid
+            # root:onepassword-cli, so the desktop app rejects it, brew
+            # bin outranks ~/.local/bin, and one run spawns a daemon on
+            # the shared op socket that poisons the real CLI. The
+            # working shape is official GUI + CLI in the cli distrobox
+            # behind ~/.local/bin/op-iron (opt-in:
+            # niello-1password-setup). If that wrapper exists and the
+            # cask has crept back, remove the cask, not the wrapper.
+            if [[ -x "$HOME/.local/bin/op-iron" ]] && brew list --cask 1password-cli &>/dev/null; then
+                bounded 600 brew uninstall --cask 1password-cli 2>/dev/null \
+                    && ok "brew: 1password-cli cask removed (boxed op wrapper wins)" \
+                    || warn "brew: 1password-cli cask present beside op-iron — integration will break"
+            fi
             brew_ensure "akinus21/tap/corten"
             brew_ensure "iron"
             brew_ensure "akinus21/tap/anvil"

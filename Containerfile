@@ -617,6 +617,15 @@ COPY config/zsh/zshrc    /etc/skel/.zshrc
 # ── just recipes ─────────────────────────────────────────────
 COPY config/just/justfile /etc/skel/justfile
 
+# ── Opt-in 1Password setup ───────────────────────────────────
+# Proprietary and personal, so never baked and never auto-installed:
+# this is only the one-step recipe (official GUI + CLI together in the
+# cli distrobox, host wrapper). The script header records why the
+# Homebrew op cask must never be used — it is not setgid, the app
+# rejects it, and its daemon poisons the shared socket.
+COPY config/niello/niello-1password-setup /usr/local/bin/niello-1password-setup
+RUN chmod +x /usr/local/bin/niello-1password-setup
+
 # ── bootc Update Config ──────────────────────────────────────
 COPY config/systemd/bootc-fetch-wrapper.sh /usr/local/bin/bootc-fetch-wrapper.sh
 COPY config/systemd/rpm-ostree-countme-wrapper.sh /usr/local/bin/rpm-ostree-countme-wrapper.sh

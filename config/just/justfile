@@ -134,3 +134,7 @@ cli:
 # Install a package in distrobox and export it
 atomic-install *pkgs:
     ~/.aktools/modules/atomic-install.sh {{pkgs}}
+
+# 1Password GUI + CLI in the cli box, host op wrapper (opt-in, idempotent)
+1password-setup:
+    niello-1password-setup

@@ -618,107 +618,16 @@ COPY config/systemd/brew-update.service /etc/systemd/system/brew-update.service
 COPY config/systemd/brew-update.timer  /etc/systemd/system/brew-update.timer
 RUN systemctl enable brew-update.timer
 
-# ── Build deps: noctalia-greeter + noctalia (meson/ninja + just) ───────────
-# Covers both noctalia-greeter's meson build and noctalia itself (built via
-# `just`, per BUILDING.md's Fedora dependency list).
-RUN dnf install -y --skip-broken \
-    meson \
-    ninja-build \
-    cmake \
-    gcc-c++ \
-    wlroots-devel \
-    libinput-devel \
-    libEGL-devel \
-    mesa-libGLES-devel \
-    freetype-devel \
-    fontconfig-devel \
-    cairo-devel \
-    pango-devel \
-    harfbuzz-devel \
-    libxkbcommon-devel \
-    glib2-devel \
-    libwebp-devel \
-    librsvg2-devel \
-    tomlplusplus-devel \
-    json-devel \
-    greetd \
-    dbus-daemon \
-    polkit \
-    polkit-devel \
-    pkgconf-pkg-config \
-    wayland-devel \
-    wayland-protocols-devel \
-    just \
-    libsecret-devel \
-    libsodium-devel \
-    sdbus-cpp-devel \
-    pipewire-devel \
-    wireplumber-devel \
-    pam-devel \
-    libcurl-devel \
-    libjxl-devel \
-    libsndfile-devel \
-    libqalculate-devel \
-    libxml2-devel \
-    md4c-devel \
-    libical-devel \
-    stb_image_resize2-devel \
-    stb_image_write-devel \
-    jemalloc-devel
-
-# ── Clone + build noctalia-greeter (Eldritch theme) ────────────────────────
-RUN git clone --depth=1 \
-    https://github.com/noctalia-dev/noctalia-greeter.git \
-    /tmp/noctalia-greeter && \
-    cd /tmp/noctalia-greeter && \
-    meson setup build --prefix=/usr && \
-    ninja -C build && \
-    ninja -C build install && \
-    rm -rf /tmp/noctalia-greeter
-
-# ── Runtime deps: noctalia-greeter ────────────────────────────────────────
-RUN dnf install -y --skip-broken \
-    mesa-libGLES \
-    libxkbcommon \
-    cairo \
-    pango \
-    harfbuzz \
-    libwebp \
-    librsvg2 \
-    greetd || true
-
-# ── Clone + build noctalia (the shell itself, v5, native C++/OpenGL ES —
-# no Quickshell/Qt involved, hence the Terra noctalia-shell package above
-# not applying). Built via `just` per BUILDING.md, installs to /usr/local.
-# Pinned to a release tag (not floating HEAD) so the shipped build is a
-# known version — the [keybinds]/IPC surface in config/noctalia and
-# config/niri is written against the v5.5-v5.6 docs. Bump deliberately.
-RUN git clone --depth=1 --branch v5.6.0 \
-    https://github.com/noctalia-dev/noctalia.git \
-    /tmp/noctalia && \
-    cd /tmp/noctalia && \
-    just configure release && \
-    just build release && \
-    just install release && \
-    cd / && rm -rf /tmp/noctalia
-
-# ── Runtime deps: noctalia ─────────────────────────────────────────────────
-RUN dnf install -y --skip-broken \
-    libsecret \
-    libsodium \
-    sdbus-cpp \
-    pipewire \
-    wireplumber \
-    pam \
-    libcurl \
-    libjxl \
-    libsndfile \
-    libqalculate \
-    libxml2 \
-    md4c \
-    libical \
-    jemalloc || true
-
+# ── Native source builds, one layer, toolchain removed ──────────
+# noctalia-greeter, noctalia v5.6.0, Duo Unix, wl-kbptr, and the
+# pinned Flux/Apprentice attempts all compile in config/build/
+# build-native.sh, in a single layer that removes meson/ninja/cmake/
+# cargo/autotools and every -devel package before it ends, then proves
+# with ldd that the shipped binaries still link. Before Dec 10, 2026
+# these were nine RUN blocks and the whole toolchain (109 -devel
+# packages live) shipped in the runtime image. gcc-c++/make/pkgconf
+# stay until Homebrew source-build need is disproven.
+#
 # ── Duo Unix — Duo Push as the primary sudo/polkit/login factor ──────────
 # pam_duo (Duo Security's own PAM module, pinned release, built from the
 # official source tarball) is wired as a SUFFICIENT first auth step in
@@ -745,75 +654,8 @@ RUN dnf install -y --skip-broken \
 # greetd autologin) per-machine. No [initial_session] is shipped in
 # greetd's config — password stays the image default for login;
 # autologin is a per-machine niello-settings choice.
-RUN dnf install -y make pam-devel openssl-devel && \
-    curl -fsSL https://dl.duosecurity.com/duo_unix-2.4.0.tar.gz -o /tmp/duo_unix.tar.gz && \
-    tar -xzf /tmp/duo_unix.tar.gz -C /tmp && \
-    cd /tmp/duo_unix-2.4.0 && \
-    ./configure --with-pam=/usr/lib64/security --prefix=/usr --sysconfdir=/etc && \
-    make && make install && \
-    cd / && rm -rf /tmp/duo_unix-2.4.0 /tmp/duo_unix.tar.gz && \
-    mkdir -p /etc/duo && \
-    printf '[duo]\nikey = PROVISION_ME\nskey = PROVISION_ME\nhost = PROVISION_ME\nfailmode = secure\nautopush = yes\nprompts = 1\n' > /etc/duo/pam_duo.conf && \
-    chmod 600 /etc/duo/pam_duo.conf && \
-    test -f /usr/lib64/security/pam_duo.so && \
-    { [ -f /etc/pam.d/polkit-1 ] || cp /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1; } && \
-    { [ -f /etc/pam.d/greetd ] || cp /usr/lib/pam.d/greetd /etc/pam.d/greetd; } && \
-    sed -i '1a auth sufficient pam_duo.so conf=/etc/duo/pam_duo.conf' /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 /etc/pam.d/greetd /etc/pam.d/login && \
-    grep -l pam_duo /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 /etc/pam.d/greetd /etc/pam.d/login
-
-# ── wl-kbptr — keyboard-driven pointer ───────────────────────
-# The escape hatch for any surface (Noctalia or third-party) that
-# stays pointer-only: Niri has no built-in keyboard pointer, it can
-# only spawn a tool like this. Bound to Mod+Alt+P in
-# config/niri/noctalia.kdl. Pinned upstream tag; build deps (meson,
-# wayland-devel, wayland-protocols-devel, libxkbcommon-devel) are
-# already in the image from the noctalia build. This is an add-on,
-# not a hard requirement — a build failure warns instead of taking
-# the whole image down.
-RUN git clone --depth=1 --branch v0.4.1 \
-    https://github.com/moverest/wl-kbptr.git \
-    /tmp/wl-kbptr && \
-    cd /tmp/wl-kbptr && \
-    meson setup build --prefix=/usr && \
-    ninja -C build && \
-    ninja -C build install && \
-    rm -rf /tmp/wl-kbptr || \
-    { rm -rf /tmp/wl-kbptr; echo "WARNING: wl-kbptr build failed - keyboard pointer will be unavailable"; }
-
-# ── Flux — MCP server for AI administration ──────────────────
-# Lets an AI assistant administer the running desktop for the user
-# (https://github.com/Akinus21/flux): runs as a systemd user service,
-# never holds root — elevation goes through polkit, so the user is
-# asked on their own desktop. Pinned tag, built with a temporary
-# cargo install (same pattern as xremap above); gcc-c++ for the
-# linker is already present from the noctalia build deps.
-RUN dnf install -y cargo && \
-    git clone --depth=1 --branch v0.1.0 \
-    https://github.com/Akinus21/flux.git /tmp/flux && \
-    cd /tmp/flux && \
-    cargo build --release && \
-    install -m 755 target/release/flux /usr/local/bin/flux && \
-    cd / && rm -rf /tmp/flux && \
-    dnf remove -y cargo || true
-
-# ── Apprentice — native Muse desktop app ─────────────────────
-# The Muse web app in a native GTK4/WebKitGTK window
-# (https://github.com/Akinus21/apprentice): persistent signed-in
-# session, quick chat on Mod+Alt+A, dynamic Noctalia theming via the
-# generated gtk-4.0 theme. Runs resident (--background) as a systemd
-# user service. GTK4/libadwaita/WebKitGTK dev packages are already in
-# the image from the Noctalia/Iron build deps. Desktop entry and icon
-# are installed from the clone so the repo stays the single source.
-RUN dnf install -y cargo && \
-    git clone --depth=1 --branch v0.0.1 \
-    https://github.com/Akinus21/apprentice.git /tmp/apprentice && \
-    cd /tmp/apprentice && \
-    cargo build --release && \
-    install -m 755 target/release/apprentice /usr/local/bin/apprentice && \
-    install -Dm 644 apprentice.desktop /usr/share/applications/apprentice.desktop && \
-    install -Dm 644 apprentice.svg /usr/share/icons/hicolor/scalable/apps/apprentice.svg && \
-    cd / && rm -rf /tmp/apprentice && \
-    dnf remove -y cargo || true
+COPY config/build/build-native.sh /tmp/build-native.sh
+RUN bash /tmp/build-native.sh && rm -f /tmp/build-native.sh
 
 # ── Tool icon family ─────────────────────────────────────────
 # Letter-mark icons derived from the Niello emblem (assets/icons/

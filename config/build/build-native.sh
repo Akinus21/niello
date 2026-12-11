@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# build-native.sh — everything Niello compiles from source, in ONE
+# image layer, with the toolchain removed before the layer ends.
+#
+# Why one layer (Dec 10, 2026): these were nine RUN blocks. The build
+# deps (meson/ninja/cmake, autotools, 109 -devel packages live, 167 MB,
+# /usr/include 92 MB) stayed in the runtime image forever, and removing
+# them in a later layer would not have reclaimed the pull size. A full
+# multi-stage build would also work but risks silently losing runtime
+# libraries the -devel packages pulled in; here the runtime libraries
+# stay exactly as they were, only headers and tools go, and ldd proves
+# it at the end of the layer.
+#
+# Kept in runtime on purpose: gcc-c++, make, pkgconf (Homebrew source
+# builds may need a compiler; cut only when that is disproven).
+set -euo pipefail
+
+# ── Build deps: noctalia-greeter + noctalia + Duo + wl-kbptr ──────
+# greetd/dbus-daemon/polkit/just in this list are runtime, not deps.
+dnf install -y --skip-broken \
+    meson ninja-build cmake gcc-c++ make cargo \
+    autoconf automake bison flex libtool \
+    wlroots-devel libinput-devel libEGL-devel mesa-libGLES-devel \
+    freetype-devel fontconfig-devel cairo-devel pango-devel \
+    harfbuzz-devel libxkbcommon-devel glib2-devel libwebp-devel \
+    librsvg2-devel tomlplusplus-devel json-devel \
+    greetd dbus-daemon polkit polkit-devel pkgconf-pkg-config \
+    wayland-devel wayland-protocols-devel just \
+    libsecret-devel libsodium-devel sdbus-cpp-devel pipewire-devel \
+    wireplumber-devel pam-devel openssl-devel libcurl-devel \
+    libjxl-devel libsndfile-devel libqalculate-devel libxml2-devel \
+    md4c-devel libical-devel stb_image_resize2-devel \
+    stb_image_write-devel jemalloc-devel
+
+# ── noctalia-greeter ──────────────────────────────────────────────
+git clone --depth=1 https://github.com/noctalia-dev/noctalia-greeter.git \
+    /tmp/noctalia-greeter
+cd /tmp/noctalia-greeter
+meson setup build --prefix=/usr
+ninja -C build
+ninja -C build install
+cd / && rm -rf /tmp/noctalia-greeter
+
+# Runtime deps: noctalia-greeter (explicit, so the devel removal below
+# can never take a library the greeter links)
+dnf install -y --skip-broken \
+    mesa-libGLES libxkbcommon cairo pango harfbuzz libwebp \
+    librsvg2 greetd || true
+
+# ── noctalia (v5, native C++/OpenGL ES, pinned tag) ──────────────
+# Pinned to a release tag (not floating HEAD) so the shipped build is
+# a known version — the [keybinds]/IPC surface in config/noctalia and
+# config/niri is written against the v5.5-v5.6 docs. Bump deliberately.
+git clone --depth=1 --branch v5.6.0 \
+    https://github.com/noctalia-dev/noctalia.git /tmp/noctalia
+cd /tmp/noctalia
+just configure release
+just build release
+just install release
+cd / && rm -rf /tmp/noctalia
+
+# Runtime deps: noctalia
+dnf install -y --skip-broken \
+    libsecret libsodium sdbus-cpp pipewire wireplumber pam libcurl \
+    libjxl libsndfile libqalculate libxml2 md4c libical jemalloc || true
+
+# ── Duo Unix ──────────────────────────────────────────────────────
+# The full rationale (PAM wiring, template config, per-machine
+# provisioning, never committed keys) is in the Containerfile comment
+# above the COPY of this script. This block is that build, unchanged.
+curl -fsSL https://dl.duosecurity.com/duo_unix-2.4.0.tar.gz -o /tmp/duo_unix.tar.gz
+tar -xzf /tmp/duo_unix.tar.gz -C /tmp
+cd /tmp/duo_unix-2.4.0
+./configure --with-pam=/usr/lib64/security --prefix=/usr --sysconfdir=/etc
+make && make install
+cd / && rm -rf /tmp/duo_unix-2.4.0 /tmp/duo_unix.tar.gz
+mkdir -p /etc/duo
+printf '[duo]\nikey = PROVISION_ME\nskey = PROVISION_ME\nhost = PROVISION_ME\nfailmode = secure\nautopush = yes\nprompts = 1\n' > /etc/duo/pam_duo.conf
+chmod 600 /etc/duo/pam_duo.conf
+test -f /usr/lib64/security/pam_duo.so
+[ -f /etc/pam.d/polkit-1 ] || cp /usr/lib/pam.d/polkit-1 /etc/pam.d/polkit-1
+[ -f /etc/pam.d/greetd ] || cp /usr/lib/pam.d/greetd /etc/pam.d/greetd
+sed -i '1a auth sufficient pam_duo.so conf=/etc/duo/pam_duo.conf' \
+    /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 \
+    /etc/pam.d/greetd /etc/pam.d/login
+grep -l pam_duo /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 \
+    /etc/pam.d/greetd /etc/pam.d/login
+
+# ── wl-kbptr (add-on: failure warns, never takes the image down) ──
+if git clone --depth=1 --branch v0.4.1 \
+        https://github.com/moverest/wl-kbptr.git /tmp/wl-kbptr \
+    && cd /tmp/wl-kbptr && meson setup build --prefix=/usr \
+    && ninja -C build && ninja -C build install; then
+    cd / && rm -rf /tmp/wl-kbptr
+else
+    cd / && rm -rf /tmp/wl-kbptr
+    echo "WARNING: wl-kbptr build failed - keyboard pointer will be unavailable"
+fi
+
+# ── Flux + Apprentice (pinned tags) ───────────────────────────────
+# HONEST STATE, Dec 10, 2026: neither baked binary exists on the live
+# machine and cargo was still installed — the old
+# `build && ... && dnf remove cargo || true` chains failed somewhere
+# and masked it, so the removal never ran either. The live versions
+# come from Homebrew and are far newer. These attempts stay tolerant
+# (a stale pinned tag must not block the OS image) but are loud now,
+# and cargo is removed below regardless. Fix or delete the baked
+# copies as their own decision; do not trust them until a build log
+# shows them landing.
+if git clone --depth=1 --branch v0.1.0 \
+        https://github.com/Akinus21/flux.git /tmp/flux \
+    && cd /tmp/flux && cargo build --release \
+    && install -m 755 target/release/flux /usr/local/bin/flux; then
+    echo "flux: baked binary installed"
+else
+    echo "WARNING: baked flux build failed - Homebrew flux is the live one"
+fi
+cd / && rm -rf /tmp/flux
+
+if git clone --depth=1 --branch v0.0.1 \
+        https://github.com/Akinus21/apprentice.git /tmp/apprentice \
+    && cd /tmp/apprentice && cargo build --release \
+    && install -m 755 target/release/apprentice /usr/local/bin/apprentice \
+    && install -Dm 644 apprentice.desktop /usr/share/applications/apprentice.desktop \
+    && install -Dm 644 apprentice.svg /usr/share/icons/hicolor/scalable/apps/apprentice.svg; then
+    echo "apprentice: baked binary installed"
+else
+    echo "WARNING: baked apprentice build failed - Homebrew apprentice is the live one"
+fi
+cd / && rm -rf /tmp/apprentice
+
+# ── Toolchain out, same layer ─────────────────────────────────────
+# clean_requirements_on_remove=False is load-bearing: the runtime
+# libraries the -devel packages pulled in must stay, because the
+# binaries above are not RPM-tracked and dnf cannot see them.
+DEVEL=$(rpm -qa --queryformat '%{NAME}\n' | grep -- '-devel$' || true)
+echo "Removing toolchain and $(echo "$DEVEL" | grep -c . || true) -devel packages"
+# shellcheck disable=SC2086
+dnf remove -y --setopt=clean_requirements_on_remove=False \
+    meson ninja-build cmake cargo autoconf automake bison flex libtool \
+    $DEVEL
+dnf clean all
+rm -rf /root/.cargo /var/cache/dnf/*
+
+# ── Prove the removal broke nothing that ships ────────────────────
+fail=0
+for bin in /usr/local/bin/noctalia /usr/bin/noctalia-greeter \
+           /usr/lib64/security/pam_duo.so; do
+    if [ ! -e "$bin" ]; then
+        echo "MISSING after toolchain removal: $bin"; fail=1; continue
+    fi
+    if ldd "$bin" 2>/dev/null | grep -q 'not found'; then
+        echo "UNRESOLVED libraries in $bin:"; ldd "$bin" | grep 'not found'
+        fail=1
+    else
+        echo "ok: $bin links clean"
+    fi
+done
+for bin in /usr/bin/wl-kbptr /usr/local/bin/flux /usr/local/bin/apprentice; do
+    [ -e "$bin" ] && { ldd "$bin" 2>/dev/null | grep -q 'not found' \
+        && { echo "UNRESOLVED libraries in $bin"; fail=1; } \
+        || echo "ok: $bin links clean"; }
+done
+rpm -q meson cmake cargo 2>&1 | grep -q 'not installed' \
+    && echo "ok: meson/cmake/cargo gone" || true
+echo "Remaining -devel packages: $(rpm -qa | grep -c -- -devel || true)"
+exit "$fail"

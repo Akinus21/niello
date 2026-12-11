@@ -541,17 +541,20 @@ RUN mkdir -p /etc/udev/rules.d && \
 RUN systemctl enable pcscd.service && \
     systemctl enable pcscd.socket 2>/dev/null || true
 
+# No manual modutil -add OpenSC anywhere (proven Dec 10, 2026):
+# Fedora NSS refuses it - modutil prompts that p11-kit is enabled,
+# then fails rc 22 even with -force and a piped newline, because
+# the p11-kit proxy already exposes OpenSC from
+# /etc/pkcs11/modules/opensc.module (verified: p11-kit list-modules
+# shows opensc, fresh NSSDBs carry p11-kit-proxy). The old build-time
+# add had been failing silently behind a || true for months; making
+# it loud failed CI, which is how this was found. The proxy is the
+# registration.
 RUN mkdir -p /etc/pki/nssdb && \
     if [ ! -f /etc/pki/nssdb/cert9.db ]; then \
         certutil -d sql:/etc/pki/nssdb -N --empty-password; \
     fi && \
     chmod 644 /etc/pki/nssdb/* && \
-    if ! modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC"; then \
-        modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
-            -libfile /usr/lib64/opensc-pkcs11.so \
-            -mechanisms FRIENDLY -force; \
-    fi && \
-    modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC" && \
     chown -R root:root /etc/pki/nssdb
 
 RUN printf 'export NSS_USE_SHARED_DB=1\nexport PKCS11_MODULE=/usr/lib64/opensc-pkcs11.so\n' \
@@ -560,8 +563,7 @@ RUN printf 'export NSS_USE_SHARED_DB=1\nexport PKCS11_MODULE=/usr/lib64/opensc-p
 
 # System CAC repair oneshot. The build-time NSSDB above never reaches
 # existing machines (/etc is merged on bootc upgrade, and the old
-# modutil failed behind a || true - verified live Dec 10, 2026, no
-# OpenSC in the system DB). This root oneshot, ordered after
+# manual modutil was never the right mechanism anyway - see above). This root oneshot, ordered after
 # multi-user.target, does the system work that used to wedge logins
 # behind sudo in the user init pass.
 COPY config/cac/niello-cac-system /usr/local/bin/niello-cac-system

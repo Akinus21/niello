@@ -44,34 +44,15 @@ if [[ ! -f "$NSSDB/cert9.db" ]]; then
         || warn "certutil failed — NSS db skipped"
 fi
 
-if [[ -n "$OPENSCLIB" ]] && [[ -f "$NSSDB/cert9.db" ]]; then
-    if modutil -dbdir sql:"$NSSDB" -list 2>/dev/null | grep -q "OpenSC"; then
-        ok "NSS: OpenSC already registered"
-    else
-        modutil -dbdir sql:"$NSSDB" -add "OpenSC" \
-            -libfile "$OPENSCLIB" -mechanisms FRIENDLY 2>/dev/null \
-            && ok "NSS: OpenSC registered" \
-            || warn "NSS: modutil failed"
-    fi
+# No manual modutil -add OpenSC for the user DB or Firefox profiles:
+# Fedora NSS refuses it (p11-kit prompt, then rc 22, proven Dec 10,
+# 2026) because the p11-kit proxy already exposes OpenSC to every
+# NSS consumer. Report the proxy instead of fighting it.
+if timeout 15 modutil -dbdir sql:"$NSSDB" -list 2>/dev/null | grep -q "p11-kit"; then
+    ok "NSS: p11-kit proxy present (OpenSC via /etc/pkcs11/modules)"
+else
+    warn "NSS: p11-kit proxy not in user DB list"
 fi
-
-# ── Firefox profiles ──────────────────────────────────────────────────────────
-log "configuring Firefox PKCS#11..."
-for profile in "$HOME"/.mozilla/firefox/*.default*; do
-    [[ -d "$profile" ]] || continue
-    if modutil -dbdir sql:"$profile" -list 2>/dev/null | grep -q "OpenSC"; then
-        ok "Firefox: $(basename "$profile") — OpenSC present"
-        continue
-    fi
-    if command -v modutil &>/dev/null; then
-        modutil -dbdir sql:"$profile" -create -force 2>/dev/null || true
-        modutil -dbdir sql:"$profile" \
-            -add "OpenSC" -libfile "$OPENSCLIB" \
-            -mechanisms FRIENDLY -force 2>/dev/null \
-            && ok "Firefox: $(basename "$profile") — PKCS#11 configured" \
-            || warn "Firefox: modutil failed for $(basename "$profile")"
-    fi
-done
 
 # Flatpak Firefox uses its own sandboxed NSS — register module inside the sandbox
 if command -v flatpak &>/dev/null; then

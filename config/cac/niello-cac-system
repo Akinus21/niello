@@ -29,18 +29,12 @@ if [[ ! -f /etc/pkcs11/modules/opensc.module ]]; then
     echo "niello-cac-system: p11-kit OpenSC module restored"
 fi
 
-# System NSSDB: create if missing, register OpenSC if missing
+# System NSSDB exists; OpenSC reaches NSS through the p11-kit proxy
+# above, never a manual modutil -add (Fedora NSS refuses it, rc 22,
+# proven Dec 10, 2026 - that refusal behind a || true is why the
+# system DB never had a manual entry, and it never needed one).
 mkdir -p /etc/pki/nssdb
 [[ -f /etc/pki/nssdb/cert9.db ]] || certutil -d sql:/etc/pki/nssdb -N --empty-password
-if ! timeout 30 modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC"; then
-    if timeout 60 modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
-            -libfile "$OPENSC_LIB" -mechanisms FRIENDLY -force; then
-        echo "niello-cac-system: OpenSC registered in system NSSDB"
-    else
-        echo "niello-cac-system: OpenSC registration FAILED" >&2
-        exit 1
-    fi
-fi
 chmod 644 /etc/pki/nssdb/* 2>/dev/null || true
 
 # Human users in the pcscd group (reader udev rules are 0660 pcscd).

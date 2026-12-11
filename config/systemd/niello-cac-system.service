@@ -1,0 +1,18 @@
+[Unit]
+Description=Niello system CAC setup (NSSDB OpenSC, pcscd group)
+# After=multi-user.target is load-bearing, same trap as
+# niello-init and niello-flatpak-setup (Dec 10, 2026): a unit in a
+# target's .wants with no explicit ordering is implicitly Before=
+# that target. CAC setup must never hold the login screen; pcscd
+# itself is enabled in the image and socket-activated.
+After=multi-user.target
+ConditionPathExists=/usr/local/bin/niello-cac-system
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/niello-cac-system
+TimeoutStartSec=5min
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

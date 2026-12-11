@@ -15,29 +15,14 @@ log()  { echo "➜  CAC: $1"; }
 ok()   { echo "✔  CAC: $1"; }
 warn() { echo "!  CAC: $1"; }
 
-# ── Pre-flight: ensure user is in pcscd group ────────────────────────────────
-if ! groups "$USER" 2>/dev/null | grep -qw pcscd; then
-    sudo -n usermod -aG pcscd "$USER" 2>/dev/null \
-        && log "added $USER to pcscd group (re-login required for group take effect)" \
-        || warn "could not add $USER to pcscd group"
-fi
-
-# ── pcscd — enable socket (hotplug-aware) + service ────────────────────────
-# Only when it is not already enabled, non-blocking, and bounded:
-# a synchronous system systemctl can sit on a polkit prompt nobody
-# is looking at, and this script runs inside the niello-init pass
-# (Dec 10, 2026 wedge audit). sudo in this file is -n for the same
-# reason: no step here may wait on a human.
-if systemctl is-enabled pcscd.socket &>/dev/null; then
-    ok "pcscd.socket already enabled"
-else
-    log "enabling pcscd..."
-    timeout 30 systemctl --no-block enable --now pcscd.socket 2>/dev/null \
-        && ok "pcscd.socket enabled" \
-        || { timeout 30 systemctl --no-block enable --now pcscd 2>/dev/null \
-             && ok "pcscd.service enabled"; }
-fi
-sleep 2
+# USER CONTEXT ONLY. System-level CAC work (pcscd enablement, p11-kit
+# module, system NSSDB OpenSC registration, pcscd group membership)
+# lives in the image and in niello-cac-system.service, a root oneshot.
+# It used to be here, behind sudo and synchronous system systemctl,
+# inside the niello-init login pass: Dec 10, 2026, `sudo modutil`
+# hung indefinitely on Duo/PAM auth with no tty and wedged the login.
+# Nothing in this file may call sudo, system systemctl, or anything
+# else that can prompt for auth. Ever.
 
 # ── GnuPG scdaemon — disable CCID so gpg doesn't steal the card from pcscd ─
 SCDAEMON_CONF="$HOME/.gnupg/scdaemon.conf"
@@ -48,20 +33,6 @@ else
     printf 'disable-ccid\n' >> "$SCDAEMON_CONF"
     gpgconf --kill scdaemon 2>/dev/null || true
     ok "scdaemon: CCID disabled (avoids conflict with pcscd)"
-fi
-
-# ── p11-kit system module (already in /etc/pkcs11/modules from Containerfile) ─
-if [[ -f /etc/pkcs11/modules/opensc.module ]]; then
-    ok "p11-kit: OpenSC module present"
-else
-    log "p11-kit: registering OpenSC module..."
-    if [[ -n "$OPENSCLIB" ]]; then
-        sudo -n tee /etc/pkcs11/modules/opensc.module > /dev/null << PKCS11CONF
-module: $OPENSCLIB
-critical: no
-PKCS11CONF
-        ok "p11-kit: OpenSC registered"
-    fi
 fi
 
 # ── NSS user db (shared by Chromium/Electron/Firefox) ────────────────────────
@@ -134,38 +105,15 @@ KDEPKCS11
     ok "Okular: kdeglobals PKCS#11 configured"
 fi
 
-# ── Chromium/Chrome/Brave/Electron apps ─────────────────────────────────────
-# Use p11-kit proxy — apps that use NSS should find OpenSC via p11-kit
-# If Chrome doesn't pick it up automatically, you can set:
-#   NSS_USE_SHARED_DB=1 environment variable or use modutil on the system NSS db
-# System-wide NSS db for Chrome/Chromium:
-if [[ -d /etc/pki/nssdb ]] && [[ -n "$OPENSCLIB" ]]; then
-    if ! modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC"; then
-        sudo -n modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
-            -libfile "$OPENSCLIB" -mechanisms FRIENDLY 2>/dev/null \
-            && ok "System NSS: OpenSC registered" \
-            || warn "System NSS: modutil failed"
-    fi
-fi
+# Chromium/Electron system NSSDB registration: niello-cac-system.service.
 
 # ── Import DoD root certificates ─────────────────────────────────────────────
 CAC_CERTS_DIR="$HOME/.local/share/niello/cac/certs"
-CAC_SYSTEM_DB="/etc/pki/nssdb"
 if [[ -d "$CAC_CERTS_DIR" ]] && [[ -n "$(ls -A "$CAC_CERTS_DIR" 2>/dev/null)" ]]; then
     log "importing DoD/Federal CA certificates..."
     for cert_file in "$CAC_CERTS_DIR"/*.p7b "$CAC_CERTS_DIR"/*.pem "$CAC_CERTS_DIR"/*.crt; do
         [[ -f "$cert_file" ]] || continue
         cert_name=$(basename "$cert_file")
-
-        # Import into system NSS db (Chrome/Chromium/Brave)
-        if [[ -d "$CAC_SYSTEM_DB" ]] && [[ -n "$OPENSCLIB" ]]; then
-            if certutil -d sql:"$CAC_SYSTEM_DB" -A -n "$cert_name" \
-                -t "C,C,C" -i "$cert_file" 2>/dev/null; then
-                ok "DoD cert imported: $cert_name → system NSS"
-            else
-                warn "system NSS import failed: $cert_name"
-            fi
-        fi
 
         # Import into each Firefox profile
         for profile in "$HOME"/.mozilla/firefox/*.default*; do

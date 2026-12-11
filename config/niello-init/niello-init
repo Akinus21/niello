@@ -45,8 +45,8 @@ warn() { echo "!  $1"; }
 # still hold the lock file for hours and silently eat every later
 # run. Generous ceilings: they exist to kill hangs, not slow links.
 # And no step may ever wait on a human: git gets no credential
-# prompt, sudo is -n, systemctl starts are --no-block, zenity
-# dialogs time out.
+# prompt, there is no sudo anywhere in the pass, systemctl
+# starts are --no-block, zenity dialogs time out.
 export GIT_TERMINAL_PROMPT=0
 bounded() { local secs="$1"; shift; timeout --kill-after=30 "$secs" "$@"; }
 
@@ -368,12 +368,12 @@ if ! systemctl --user is-enabled flux-tray 2>/dev/null; then
         || warn "flux-tray.service: enable failed"
 fi
 
+    # No "Syncing Niello..." zenity window (removed Dec 10, 2026):
+    # the pass now runs in the background after the session is up,
+    # so a modal-looking info window sitting on the desktop for the
+    # length of a brew/flatpak pass is pure noise. The completion
+    # notification at the end is the signal.
     local ZENITY_PID=""
-    if require_zenity; then
-        zenity --info --title="Niello Setup" --text="Syncing Niello...\n\nThis window will close when complete." --no-wrap --width=400 &
-        ZENITY_PID=$!
-        disown $ZENITY_PID 2>/dev/null || true
-    fi
 
     log "--- GTK themes (Eldritch) ---"
     sync_skel ".config/gtk-3.0/settings.ini"
@@ -805,12 +805,12 @@ IRONEOF
     if [[ -f /etc/niello-gaming ]]; then
         log "--- Gaming setup ---"
 
-        if getent group gamemode &>/dev/null; then
-            sudo -n usermod -aG gamemode "$USER" 2>/dev/null \
-                && ok "gamemode: $USER added to group" \
-                || warn "gamemode: failed to add $USER to group"
+        # gamemode group membership is system work (firstboot adds
+        # new users); this pass never calls sudo (Dec 10, 2026 wedge).
+        if id -nG "$USER" 2>/dev/null | grep -qw gamemode; then
+            ok "gamemode: $USER in group"
         else
-            warn "gamemode: group not found"
+            warn "gamemode: $USER not in group (root fix: usermod -aG gamemode $USER)"
         fi
 
         GAMING_FLATPAKS=(

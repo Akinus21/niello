@@ -333,7 +333,14 @@ COPY config/systemd/niello-flatpak-setup.service /etc/systemd/system/niello-flat
 # 120s drop-in: nothing at boot truly needs network-online (no NFS, no
 # remote unlock), the flatpak/bootc/init consumers all retry, and live
 # critical-chain had it eating 14.4s of an 18.9s userspace boot.
-RUN systemctl disable NetworkManager-wait-online.service 2>/dev/null || true
+# Masked, not disabled (Dec 10, 2026, verified live): the disable
+# never landed on the existing machine - bootc /etc merge kept the
+# local network-online.target.wants symlink, and a local Aug 2026
+# /etc drop-in on niello-flatpak-setup re-added Wants=/After=
+# network-online.target, so wait-online still ate 14.6s of boot.
+# A mask in the image wins over the stale want; network-online.target
+# itself still activates instantly for anything that wants it.
+RUN systemctl mask NetworkManager-wait-online.service
 # Noctalia spawns launcher apps with its own environment. environment.d
 # cannot fix its PATH: systemd only applies environment.d values that
 # are not already set, and the user manager always inherits a PATH —
@@ -542,13 +549,24 @@ RUN mkdir -p /etc/pki/nssdb && \
     if ! modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC"; then \
         modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
             -libfile /usr/lib64/opensc-pkcs11.so \
-            -mechanisms FRIENDLY 2>/dev/null || true; \
+            -mechanisms FRIENDLY -force; \
     fi && \
+    modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC" && \
     chown -R root:root /etc/pki/nssdb
 
 RUN printf 'export NSS_USE_SHARED_DB=1\nexport PKCS11_MODULE=/usr/lib64/opensc-pkcs11.so\n' \
     > /etc/profile.d/niello-cac.sh && \
     chmod +x /etc/profile.d/niello-cac.sh
+
+# System CAC repair oneshot. The build-time NSSDB above never reaches
+# existing machines (/etc is merged on bootc upgrade, and the old
+# modutil failed behind a || true - verified live Dec 10, 2026, no
+# OpenSC in the system DB). This root oneshot, ordered after
+# multi-user.target, does the system work that used to wedge logins
+# behind sudo in the user init pass.
+COPY config/cac/niello-cac-system /usr/local/bin/niello-cac-system
+COPY config/systemd/niello-cac-system.service /usr/lib/systemd/system/niello-cac-system.service
+RUN chmod +x /usr/local/bin/niello-cac-system && systemctl enable niello-cac-system.service
 
 # ── Shell Tooling + Python ───────────────────────────────────
 # No starship here: niello-init installs it via Homebrew, and the

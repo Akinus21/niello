@@ -43,7 +43,11 @@ while true; do
     whiptail --msgbox "Passwords did not match, or were empty. Try again." 10 60
 done
 
-useradd -m -G wheel -s /bin/zsh "$USERNAME"
+# pcscd/gamemode when they exist: group membership is system work,
+# done here as root, never via sudo in the user login pass.
+EXTRA_GROUPS="wheel"
+for g in pcscd gamemode; do getent group "$g" >/dev/null && EXTRA_GROUPS="$EXTRA_GROUPS,$g"; done
+useradd -m -G "$EXTRA_GROUPS" -s /bin/zsh "$USERNAME"
 echo "$USERNAME:$PASS1" | chpasswd
 unset PASS1 PASS2
 

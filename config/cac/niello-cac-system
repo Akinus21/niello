@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# niello-cac-system - system-level CAC setup, run as root by
+# niello-cac-system.service. Everything here used to live in the
+# user cac-setup script inside the niello-init login pass, behind
+# sudo and synchronous system systemctl calls. Dec 10, 2026 that
+# wedged a login twice over: pcscd enable crawled, then
+# `sudo modutil -dbdir sql:/etc/pki/nssdb` hung indefinitely
+# waiting on Duo/PAM auth with no tty, unkillable as the user.
+# A login pass must never call sudo or anything that can prompt.
+# System work belongs to the image and to this oneshot, which also
+# repairs existing machines: /etc is merged, not replaced, on
+# bootc upgrades, so an image-baked NSSDB never reaches a machine
+# whose /etc/pki/nssdb already exists (verified live Dec 10, 2026:
+# OpenSC was not registered in the system DB at all, the build-time
+# modutil had failed behind a || true).
+# Idempotent and quiet when there is nothing to do.
+set -u
+
+OPENSC_LIB=""
+for c in /usr/lib64/pkcs11/opensc-pkcs11.so /usr/lib64/opensc-pkcs11.so; do
+    [[ -f "$c" ]] && { OPENSC_LIB="$c"; break; }
+done
+[[ -n "$OPENSC_LIB" ]] || { echo "niello-cac-system: opensc-pkcs11.so not found, nothing to do"; exit 0; }
+
+# p11-kit module (image ships it; restore if a merge ate it)
+if [[ ! -f /etc/pkcs11/modules/opensc.module ]]; then
+    mkdir -p /etc/pkcs11/modules
+    printf 'module: %s\ncritical: no\n' "$OPENSC_LIB" > /etc/pkcs11/modules/opensc.module
+    echo "niello-cac-system: p11-kit OpenSC module restored"
+fi
+
+# System NSSDB: create if missing, register OpenSC if missing
+mkdir -p /etc/pki/nssdb
+[[ -f /etc/pki/nssdb/cert9.db ]] || certutil -d sql:/etc/pki/nssdb -N --empty-password
+if ! timeout 30 modutil -dbdir sql:/etc/pki/nssdb -list 2>/dev/null | grep -q "OpenSC"; then
+    if timeout 60 modutil -dbdir sql:/etc/pki/nssdb -add "OpenSC" \
+            -libfile "$OPENSC_LIB" -mechanisms FRIENDLY -force; then
+        echo "niello-cac-system: OpenSC registered in system NSSDB"
+    else
+        echo "niello-cac-system: OpenSC registration FAILED" >&2
+        exit 1
+    fi
+fi
+chmod 644 /etc/pki/nssdb/* 2>/dev/null || true
+
+# Human users in the pcscd group (reader udev rules are 0660 pcscd).
+# Was `sudo usermod` in the login pass; firstboot also adds new
+# users directly, this covers accounts that predate that.
+if getent group pcscd >/dev/null; then
+    while IFS=: read -r user _ uid _ _ _ shell; do
+        [[ "$uid" -ge 1000 && "$uid" -lt 60000 ]] || continue
+        case "$shell" in */nologin|*/false) continue;; esac
+        id -nG "$user" 2>/dev/null | grep -qw pcscd || {
+            usermod -aG pcscd "$user" && echo "niello-cac-system: $user added to pcscd (next login)"
+        }
+    done < /etc/passwd
+fi
+exit 0

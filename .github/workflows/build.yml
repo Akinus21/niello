@@ -1,4 +1,4 @@
-name: Build and push image
+name: Build and push nightly image
 
 on:
   push:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build and push image
+    name: Build and push nightly image
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,13 +37,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push
+      - name: Build and push nightly
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Containerfile
           push: true
-          tags: ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:latest
+          tags: |
+            ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nightly
+            ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nightly-${{ github.sha }}
           build-args: |
             GAMING=false
             NIELLO_REVISION=${{ github.sha }}

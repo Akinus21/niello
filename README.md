@@ -83,21 +83,23 @@ Niello's own projects are named for metals, alloys, and metalworking — niello 
 
 | Image | Tag | For |
 | --- | --- | --- |
-| `ghcr.io/akinus21/niello` | `latest` | Standard image |
-| `ghcr.io/akinus21/niello` | `nvidia` | NVIDIA variant — akmod drivers, Vulkan ICD, gaming tweaks, gamemode group |
+| `ghcr.io/akinus21/niello` | `stable` | Standard image — the default, recommended channel |
+| `ghcr.io/akinus21/niello` | `stable-surface` | Surface variant — linux-surface kernel, iptsd touch/pen |
+| `ghcr.io/akinus21/niello` | `stable-nvidia` | NVIDIA variant — akmod drivers, Vulkan ICD, gaming tweaks, gamemode group |
+| `ghcr.io/akinus21/niello` | `nightly` / `nightly-surface` / `nightly-nvidia` | Testing channel — the same variants, built from the latest `main` |
 
-Both are built on every push to `main` by GitHub Actions.
+Builds come in two channels. **Stable** is the default: it only moves when a tested nightly is promoted. **Nightly** is built on every push to `main` by GitHub Actions. Promotion is manual — the *Promote nightly to stable* workflow re-tags the exact nightly image digest as `stable` (plus a dated `stable-<version>` tag), with no rebuild, so stable is always an image that was actually built and tested as nightly. The legacy `latest`, `surface`, and `nvidia` tags are frozen at the last pre-split build and are no longer updated.
 
 ## Getting started
 
 Niello installs by rebasing an existing Fedora Atomic (Silverblue-style) system onto the image:
 
 ```bash
-rpm-ostree rebase ostree-unverified-registry:ghcr.io/akinus21/niello:latest
+rpm-ostree rebase ostree-unverified-registry:ghcr.io/akinus21/niello:stable
 systemctl reboot
 ```
 
-For the NVIDIA variant, use the `:nvidia` tag instead. On a system already running a bootc image, `bootc switch ghcr.io/akinus21/niello:latest` does the same thing.
+For the NVIDIA variant, use the `:stable-nvidia` tag instead. On a system already running a bootc image, `bootc switch ghcr.io/akinus21/niello:stable` does the same thing. To test the nightly channel, switch to the matching nightly tag instead (e.g. `bootc switch ghcr.io/akinus21/niello:nightly-surface` on a Surface), and switch back to the stable tag when you're done.
 
 On first login, `niello-init` runs and provisions the user environment: Homebrew and the Niello tools, the zsh setup, Noctalia plugins and the default wallpaper, distrobox, and service health checks. It runs again after image updates to sync anything the new image changed, so the setup is self-healing rather than a one-time script.
 

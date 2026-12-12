@@ -1,4 +1,4 @@
-name: Build and push NVIDIA variant
+name: Build and push nightly NVIDIA variant
 
 on:
   push:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build-nvidia:
-    name: Build and push NVIDIA variant
+    name: Build and push nightly NVIDIA variant
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -37,13 +37,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push NVIDIA variant
+      - name: Build and push nightly NVIDIA variant
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./Containerfile
           push: true
-          tags: ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nvidia
+          tags: |
+            ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nightly-nvidia
+            ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nightly-nvidia-${{ github.sha }}
           build-args: |
             GAMING=true
             NIELLO_REVISION=${{ github.sha }}

@@ -1,0 +1,76 @@
+name: Promote nightly to stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label for the promoted stable, e.g. 44-20261212; leave empty to use the current date in YYYYMMDD form prefixed with stable-'
+        required: false
+        type: string
+        default: ''
+
+env:
+  IMAGE_REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: akinus21
+  IMAGE_NAME: niello
+
+concurrency:
+  group: niello-promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote nightly to stable
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version suffix
+        id: version
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            echo "suffix=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "suffix=$(date +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Inspect nightly sources
+        run: |
+          {
+            echo "## Promote nightly to stable"
+            echo ""
+            echo "Version suffix: \`${{ steps.version.outputs.suffix }}\`"
+            echo ""
+            echo "| Source tag | Digest |"
+            echo "| --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for variant in "" "-surface" "-nvidia"; do
+            src="${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:nightly${variant}"
+            if ! digest=$(docker buildx imagetools inspect "$src" --format '{{.Manifest.Digest}}'); then
+              echo "::error::Nightly source tag missing or unreadable: $src"
+              exit 1
+            fi
+            echo "| \`nightly${variant}\` | \`$digest\` |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Re-tag nightly as stable
+        run: |
+          suffix="${{ steps.version.outputs.suffix }}"
+          for variant in "" "-surface" "-nvidia"; do
+            src="${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:nightly${variant}"
+            docker buildx imagetools create \
+              --tag "${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:stable${variant}" \
+              --tag "${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:stable${variant}-${suffix}" \
+              "$src"
+          done

@@ -657,6 +657,17 @@ RUN systemctl enable brew-update.timer
 # packages live) shipped in the runtime image. gcc-c++/make/pkgconf
 # stay until Homebrew source-build need is disproven.
 #
+# ── Fingerprint PAM module ─────────────────────────────────────
+# The base image's authselect profile enables with-fingerprint, which
+# writes pam_fprintd.so references into /etc/pam.d/system-auth and
+# /etc/pam.d/fingerprint-auth — but nothing installs the module, so
+# every PAM conversation (sudo, polkit) logged "PAM adding faulty
+# module: pam_fprintd.so" and tried a nonexistent path before falling
+# through to the password/Duo stack. Install fprintd + fprintd-pam
+# (Fedora Workstation's default state) so the referenced module
+# exists; with no fingerprint enrolled it stays inert.
+RUN dnf install -y fprintd fprintd-pam
+
 # ── Duo Unix — Duo Push as the primary sudo/polkit/login factor ──────────
 # pam_duo (Duo Security's own PAM module, pinned release, built from the
 # official source tarball) is wired as a SUFFICIENT first auth step in

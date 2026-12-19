@@ -725,7 +725,7 @@ RUN mkdir -p /usr/share/icons/hicolor/512x512/apps && \
 # (plugin.toml manifest + Luau entry scripts). config/noctalia/
 # plugins.toml registers the "Akinus" source and enables Niello's
 # default plugins (niello-settings, spraypaint,
-# niello-startup-manager, autofill); Noctalia materializes them per-user from
+# niello-startup-manager, autofill, displays); Noctalia materializes them per-user from
 # the source, and a user disabling one in Settings -> Plugins records
 # a state override that wins over the shipped enable list.
 RUN mkdir -p /etc/skel/.config/noctalia /etc/skel/.cache/noctalia

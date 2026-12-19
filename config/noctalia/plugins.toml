@@ -1,6 +1,6 @@
 # Niello's default Noctalia plugins (v5 plugin system).
 #
-# The Akinus plugin source ships Akinus21's own plugins; the four
+# The Akinus plugin source ships Akinus21's own plugins; the five
 # below are enabled by default. Users can disable any of them in
 # Settings -> Plugins — Noctalia records that choice as an override
 # in the state settings.toml, which wins over this shipped config.
@@ -13,9 +13,16 @@
 # snippets). Its op_path default is the op-iron wrapper that
 # niello-1password-setup installs; its snippets.toml support needs
 # the af-helper binary on PATH (snippets.json works without it).
+#
+# akinus/displays is the display control panel: every niri output
+# option (mode, scale, transform, position, VRR, on/off), applied
+# live and persisted to the niri config. It needs the
+# displays-helper binary on PATH (source: displays/helper in the
+# plugins repo); without it the panel reports the helper missing
+# and changes nothing.
 
 [plugins]
-enabled = ["akinus/niello-settings", "akinus/spraypaint", "akinus/niello-startup-manager", "akinus/autofill"]
+enabled = ["akinus/niello-settings", "akinus/spraypaint", "akinus/niello-startup-manager", "akinus/autofill", "akinus/displays"]
 
 [[plugins.source]]
 name = "Akinus"

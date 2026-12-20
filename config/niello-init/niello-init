@@ -396,7 +396,7 @@ fi
         bounded 1800 brew update 2>/dev/null && bounded 3600 brew upgrade 2>/dev/null || true
         ok "Homebrew: up to date"
 
-        log "--- Core components (Corten, Iron, Anvil, Slag) ---"
+        log "--- Core components (Corten, Iron, Anvil, Slag, Ingot) ---"
         if brew list --formula "akinus21/tap/corten" &>/dev/null; then
             ok "Corten: present ($(brew_version akinus21/tap/corten))"
         else
@@ -450,6 +450,16 @@ fi
             bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
                 2>/dev/null || warn "brew: tap akinus21/tap failed"
             brew_ensure "akinus21/tap/niello-settings"
+        fi
+        # Ingot is the web-apps manager: it installs sites as
+        # standalone desktop apps and Iron hosts them.
+        if brew list --formula "akinus21/tap/ingot" &>/dev/null; then
+            ok "Ingot: present ($(brew_version akinus21/tap/ingot))"
+        else
+            warn "Ingot: missing — reinstalling..."
+            bounded 300 brew tap akinus21/tap https://github.com/Akinus21/homebrew-tap \
+                2>/dev/null || warn "brew: tap akinus21/tap failed"
+            brew_ensure "akinus21/tap/ingot"
         fi
 
         log "--- Homebrew (checking all packages) ---"
@@ -512,6 +522,7 @@ fi
             brew_ensure "akinus21/tap/anvil"
             brew_ensure "akinus21/tap/slag" || brew_ensure "akinus21/tap/akclip"
             brew_ensure "akinus21/tap/patina"
+            brew_ensure "akinus21/tap/ingot"
 
         log "--- Iron browser desktop ---"
             local IRON_BIN=""

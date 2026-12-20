@@ -60,6 +60,7 @@ Niello's own projects are named for metals, alloys, and metalworking — niello 
 | Tool | What it is |
 | --- | --- |
 | [Iron](https://github.com/Akinus21/Iron) | A Rust/GTK4 web browser with vim keys, hint modes, and a Chromium handoff list for sites that need it. |
+| [Ingot](https://github.com/Akinus21/ingot) | The web-apps manager: installs websites as standalone desktop apps (launcher, icon, isolated profile), with Iron as the runtime. |
 | [Corten](https://github.com/Akinus21/corten) | A tag-based filesystem: tag files, query them with boolean expressions, and browse the tag hierarchy as folders through a 9P mount. |
 | [Patina](https://github.com/Akinus21/patina) | The native GTK4 front end for Corten — a file browser that navigates tags instead of folders. |
 | [Flux](https://github.com/Akinus21/flux) | An MCP server that lets an AI assistant administer the desktop: run commands, manage services, read logs, take screenshots, and drive the GUI — with elevation only ever through polkit, on the machine, with the user present. |

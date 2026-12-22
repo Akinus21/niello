@@ -138,10 +138,18 @@ cd / && rm -rf /tmp/apprentice
 if [ "${HANDHELD:-false}" = "true" ]; then
     echo "HANDHELD=true: building Tongs from vendored source"
     cp -r /tmp/tongs-src /tmp/tongs
-    cd /tmp/tongs && cargo build --release --locked \
-        && install -m 755 target/release/tongs /usr/bin/tongs \
-        && test -x /usr/bin/tongs
-    cd / && rm -rf /tmp/tongs
+    # The Fedora base image ships /root/.cargo as a non-directory, so
+    # every cargo build in this layer fails with "failed to create
+    # directory /root/.cargo: File exists" (the flux/apprentice
+    # attempts above tolerate it; Tongs must not). Give cargo a
+    # private, writable CARGO_HOME instead.
+    if ! (cd /tmp/tongs && CARGO_HOME=/tmp/cargo-home cargo build --release --locked); then
+        echo "ERROR: Tongs cargo build failed; failing the handheld image" >&2
+        exit 1
+    fi
+    install -m 755 /tmp/tongs/target/release/tongs /usr/bin/tongs
+    test -x /usr/bin/tongs
+    rm -rf /tmp/tongs /tmp/cargo-home
 fi
 
 # ── Toolchain out, same layer ─────────────────────────────────────

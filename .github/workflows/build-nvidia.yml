@@ -48,6 +48,7 @@ jobs:
             ${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nightly-nvidia-${{ github.sha }}
           build-args: |
             GAMING=true
+            NVIDIA=true
             NIELLO_REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -917,6 +917,11 @@ COPY config/gtk-3.0/settings.ini /etc/skel/.config/gtk-3.0/settings.ini
 COPY config/gtk-4.0/settings.ini /etc/skel/.config/gtk-4.0/settings.ini
 
 # ── Gaming (conditional) ─────────────────────────────────────
+# GAMING carries no vendor GPU drivers (Niello Handheld spec
+# Section 3.1, Dec 22, 2026): gamescope/mangohud/goverlay/gamemode,
+# steam-devices, the Vulkan/Mesa stack and the gaming sysctls only.
+# NVIDIA packaging lives in the NVIDIA block below so AMD handhelds
+# and other GAMING consumers do not inherit NVIDIA drivers.
 ARG GAMING=false
 RUN if [ "$GAMING" = "true" ]; then \
         echo "GAMING=true — installing gaming packages..."; \
@@ -927,10 +932,20 @@ RUN if [ "$GAMING" = "true" ]; then \
             steam-devices \
             mesa-vdpau-drivers-freeworld || true; \
         # wine and lutris removed — lutris ships its own Wine; install lutris as Flatpak instead
-        dnf install -y --skip-broken akmod-nvidia xorg-x11-drv-nvidia-cuda || true; \
         printf '# Gaming tweaks\nvm.max_map_count=2147483642\nkernel.split_lock_mitigate=0\n' > /etc/sysctl.d/99-gaming.conf; \
         groupadd -f gamemode; \
         touch /etc/niello-gaming; \
+    fi
+
+# ── NVIDIA (conditional) ─────────────────────────────────────
+# NVIDIA=true carries the akmod-nvidia install and the NVIDIA
+# Vulkan ICD generation, moved verbatim out of the GAMING block
+# (Dec 22, 2026, Handheld spec Section 3.1). Set only by the
+# NVIDIA workflow, which also sets GAMING=true.
+ARG NVIDIA=false
+RUN if [ "$NVIDIA" = "true" ]; then \
+        echo "NVIDIA=true — installing NVIDIA packages..."; \
+        dnf install -y --skip-broken akmod-nvidia xorg-x11-drv-nvidia-cuda || true; \
         printf '#!/bin/sh\nexport __NV_PRIME_RENDER_OFFLOAD=1\nexport __GLX_VENDOR_LIBRARY_NAME=nvidia\nexport VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json:/usr/share/vulkan/icd.d/nvidia_icd.i686.json\n' > /etc/profile.d/niello-nvidia-gaming.sh; \
         if [ -f /usr/lib64/libnvidia-vulkan.so.* ]; then \
             NVIDIA_VULKAN_LIB=$(ls /usr/lib64/libnvidia-vulkan.so.* 2>/dev/null | head -1); \

@@ -55,7 +55,7 @@ jobs:
             echo "| Source tag | Digest |"
             echo "| --- | --- |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for variant in "" "-surface" "-nvidia"; do
+          for variant in "" "-surface" "-nvidia" "-handheld"; do
             src="${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:nightly${variant}"
             if ! digest=$(docker buildx imagetools inspect "$src" --format '{{.Manifest.Digest}}'); then
               echo "::error::Nightly source tag missing or unreadable: $src"
@@ -67,7 +67,7 @@ jobs:
       - name: Re-tag nightly as stable
         run: |
           suffix="${{ steps.version.outputs.suffix }}"
-          for variant in "" "-surface" "-nvidia"; do
+          for variant in "" "-surface" "-nvidia" "-handheld"; do
             src="${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:nightly${variant}"
             docker buildx imagetools create \
               --tag "${IMAGE_REGISTRY}/${IMAGE_NAMESPACE}/${IMAGE_NAME}:stable${variant}" \

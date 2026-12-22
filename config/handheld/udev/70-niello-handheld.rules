@@ -1,0 +1,7 @@
+# Niello Handheld udev rules (spec 3.2 / 12).
+# ASUS handheld MCU and HID devices: let the active session user
+# reach them (the HHD fallback runs as a user service; InputPlumber
+# runs as root and needs nothing here).
+KERNEL=="hidraw*", ATTRS{idVendor}=="0b05", TAG+="uaccess"
+# Lenovo handheld HID (Legion Go controllers), same reasoning.
+KERNEL=="hidraw*", ATTRS{idVendor}=="17ef", TAG+="uaccess"

@@ -1,0 +1,95 @@
+// Niello Handheld internal-panel layout (Handheld spec Section 5).
+// Shipped only in the handheld variant (/etc/niello-handheld) and
+// installed into ~/.config/niri by niello-init; config.kdl includes
+// it optionally, after the desktop layout, so these positional
+// overrides win on handheld machines and are absent everywhere else.
+//
+// The strip is the app switcher: every window is its own full-width
+// column, no gaps, no borders, no focus ring. Named workspaces are
+// the shelves: Games, Apps, System (vertical, in that order).
+
+workspace "games"
+workspace "apps"
+workspace "system"
+
+layout {
+    gaps 0
+    default-column-width { proportion 1.0; }
+    preset-column-widths {
+        proportion 1.0
+        proportion 0.5
+    }
+    focus-ring { off; }
+    border { off; }
+}
+
+input {
+    // The emulated pointer must never yank focus mid-game; focus
+    // changes are explicit pad actions only (spec 5.6). The desktop
+    // config leaves focus-follows-mouse unset (off) too, so this is
+    // stated here for the handheld contract, not as an override.
+    mouse {
+        accel-profile "flat"
+    }
+    touchpad {
+        tap
+    }
+}
+
+// Internal panel: 1920x1080 at 150 percent scale (spec 11.1) with
+// VRR available; refresh presets are switched by Tongs through niri
+// IPC (spec 9.3), not by editing this file.
+output "eDP-1" {
+    mode "1920x1080@120.000"
+    scale 1.5
+    variable-refresh-rate
+}
+
+// Every normal window: own column, full width, full height.
+window-rule {
+    default-column-width { proportion 1.0; }
+    open-maximized true
+}
+
+// Games shelf: launchers, Steam titles, gamescope windows.
+window-rule {
+    match app-id="com.valvesoftware.Steam"
+    match app-id="com.heroicgameslauncher.hgl"
+    match app-id="net.lutris.Lutris"
+    match app-id="gamescope"
+    open-on-workspace "games"
+}
+window-rule {
+    match app-id=r#"^steam_app_"#
+    match app-id=r#"^gamescope"#
+    open-on-workspace "games"
+    open-fullscreen true
+}
+
+// System shelf: settings and system tools that open as windows.
+window-rule {
+    match app-id="org.gnome.Settings"
+    match app-id="com.goverlay.GOverlay"
+    match app-id="net.davidotek.pupgui2"
+    open-on-workspace "system"
+}
+
+// Floating exceptions (spec 5.4): portal dialogs and small transient
+// utilities float centred over the current column.
+window-rule {
+    match app-id="xdg-desktop-portal-gtk"
+    match app-id="org.gnome.Calculator"
+    open-floating true
+}
+window-rule {
+    match title="^Open File"
+    match title="^Save File"
+    match title="^Authentication Required"
+    open-floating true
+}
+
+// Picture-in-picture floats, as on desktop.
+window-rule {
+    match app-id=r#"firefox$"# title="^Picture-in-Picture$"
+    open-floating true
+}

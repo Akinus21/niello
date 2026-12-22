@@ -1,0 +1,18 @@
+[Unit]
+Description=wvkbd on-screen keyboard (hidden until summoned by Tongs)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# wvkbd starts visible and toggles visibility on SIGRTMIN (35 on
+# x86_64). The wrapper sends one toggle as soon as the process
+# exists so the keyboard starts withdrawn; Tongs sends SIGRTMIN to
+# summon and dismiss it (spec 6.7). The signal is handled by
+# wvkbd's own main loop, so the toggle lands even if the surface
+# is still coming up.
+ExecStart=/bin/sh -c 'wvkbd-mobintl & pid=$!; kill -35 $pid 2>/dev/null || true; wait $pid'
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

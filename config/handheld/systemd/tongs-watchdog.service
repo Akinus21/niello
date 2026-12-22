@@ -1,0 +1,12 @@
+[Unit]
+Description=Tongs escape watchdog: pad stays usable if Tongs dies
+PartOf=graphical-session.target
+After=graphical-session.target tongs.service
+
+[Service]
+ExecStart=/usr/bin/tongs watchdog
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

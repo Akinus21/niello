@@ -129,6 +129,21 @@ else
 fi
 cd / && rm -rf /tmp/apprentice
 
+# ── Tongs (Niello Handheld only, core component: failure is fatal) ──
+# Tongs is vendored in the niello repo (config/build/tongs) and built
+# here because this layer owns the cargo toolchain. Unlike the
+# flux/apprentice attempts above, a Tongs build failure on a
+# HANDHELD image must fail the image: a handheld without its
+# arbitration daemon is a misbuild (spec 3.1 fail-loud rule).
+if [ "${HANDHELD:-false}" = "true" ]; then
+    echo "HANDHELD=true: building Tongs from vendored source"
+    cp -r /tmp/tongs-src /tmp/tongs
+    cd /tmp/tongs && cargo build --release --locked \
+        && install -m 755 target/release/tongs /usr/bin/tongs \
+        && test -x /usr/bin/tongs
+    cd / && rm -rf /tmp/tongs
+fi
+
 # ── Toolchain out, same layer ─────────────────────────────────────
 # clean_requirements_on_remove=False is load-bearing: the runtime
 # libraries the -devel packages pulled in must stay, because the
@@ -156,7 +171,7 @@ for bin in /usr/local/bin/noctalia /usr/bin/noctalia-greeter \
         echo "ok: $bin links clean"
     fi
 done
-for bin in /usr/bin/wl-kbptr /usr/local/bin/flux /usr/local/bin/apprentice; do
+for bin in /usr/bin/wl-kbptr /usr/local/bin/flux /usr/local/bin/apprentice /usr/bin/tongs; do
     [ -e "$bin" ] && { ldd "$bin" 2>/dev/null | grep -q 'not found' \
         && { echo "UNRESOLVED libraries in $bin"; fail=1; } \
         || echo "ok: $bin links clean"; }

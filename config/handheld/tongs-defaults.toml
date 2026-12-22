@@ -1,0 +1,8 @@
+# Shipped per-app overrides for Tongs (spec 6.8). Users override
+# per app-id in ~/.config/niello/tongs.toml; user entries win.
+
+[apps."com.valvesoftware.Steam"]
+virtual_target = "xbox"
+
+[apps."gamescope"]
+force_game = true

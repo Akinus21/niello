@@ -695,7 +695,12 @@ RUN dnf install -y fprintd fprintd-pam
 # greetd's config — password stays the image default for login;
 # autologin is a per-machine niello-settings choice.
 COPY config/build/build-native.sh /tmp/build-native.sh
-RUN bash /tmp/build-native.sh && rm -f /tmp/build-native.sh
+# Tongs source is vendored in the repo (config/build/tongs, mirrored
+# from ~/workspace/niello-handheld/tongs) and compiled by
+# build-native.sh only when HANDHELD=true.
+COPY config/build/tongs/ /tmp/tongs-src/
+ARG HANDHELD=false
+RUN HANDHELD=$HANDHELD bash /tmp/build-native.sh && rm -f /tmp/build-native.sh && rm -rf /tmp/tongs-src
 
 # ── Tool icon family ─────────────────────────────────────────
 # Letter-mark icons derived from the Niello emblem (assets/icons/
@@ -1012,6 +1017,63 @@ RUN if [ "$SURFACE" = "true" ]; then \
 # when /etc/niello-surface exists. i915.enable_psr=0 is deliberately
 # NOT baked: documented SP9 stutter fix, battery cost, A/B at 120 Hz
 # with the user at the keyboard first.
+
+# ── Niello Handheld (conditional) ────────────────────────────
+# HANDHELD=true requires GAMING=true and fails loudly otherwise
+# (Handheld spec Section 3.1). Everything handheld-specific is
+# gated on this block or on the /etc/niello-handheld marker at
+# runtime; the desktop, Surface and NVIDIA variants are untouched.
+# Files are staged under /usr/share/niello/handheld and installed
+# into their live locations by the RUN below, the same pattern as
+# the Surface display config, so the COPY steps stay unconditional
+# and inert on other variants.
+COPY config/handheld/niri/handheld.kdl /usr/share/niello/handheld.kdl
+COPY config/handheld/inputplumber/profiles/ /usr/share/niello/handheld/inputplumber-profiles/
+COPY config/handheld/hardware-devices.toml /usr/share/niello/handheld/hardware-devices.toml
+COPY config/handheld/tongs-defaults.toml /usr/share/niello/handheld/tongs-defaults.toml
+COPY config/noctalia-handheld/plugins.toml /usr/share/niello/handheld-plugins.toml
+COPY config/handheld/systemd/ /usr/share/niello/handheld/systemd/
+COPY config/handheld/niello-handheld-login.sh /usr/libexec/niello-handheld-login
+COPY config/handheld/power/sleep.conf /usr/share/niello/handheld/sleep.conf
+COPY config/handheld/power/logind.conf /usr/share/niello/handheld/logind.conf
+COPY config/handheld/udev/70-niello-handheld.rules /usr/share/niello/handheld/70-niello-handheld.rules
+RUN chmod +x /usr/libexec/niello-handheld-login
+RUN if [ "$HANDHELD" = "true" ]; then \
+        set -e; \
+        echo "HANDHELD=true — installing handheld stack..."; \
+        if [ "$GAMING" != "true" ]; then \
+            echo "ERROR: HANDHELD=true requires GAMING=true" >&2; exit 1; \
+        fi; \
+        test -x /usr/bin/tongs || { echo "ERROR: Tongs missing (build-native HANDHELD gate failed)" >&2; exit 1; }; \
+        dnf install -y inputplumber-0.86.1 powerstation brightnessctl; \
+        dnf copr enable -y charlieqle/wvkbd && dnf install -y wvkbd-mobintl; \
+        systemctl enable inputplumber.service powerstation.service; \
+        mkdir -p /usr/share/inputplumber/profiles; \
+        cp /usr/share/niello/handheld/inputplumber-profiles/*.yaml /usr/share/inputplumber/profiles/; \
+        cp /usr/share/niello/handheld/systemd/tongs.service /etc/systemd/user/tongs.service; \
+        cp /usr/share/niello/handheld/systemd/tongs-watchdog.service /etc/systemd/user/tongs-watchdog.service; \
+        cp /usr/share/niello/handheld/systemd/wvkbd.service /etc/systemd/user/wvkbd.service; \
+        systemctl --global enable tongs.service tongs-watchdog.service wvkbd.service; \
+        cp /usr/share/niello/handheld/systemd/niello-handheld-login.service /etc/systemd/system/niello-handheld-login.service; \
+        systemctl enable niello-handheld-login.service; \
+        mkdir -p /etc/systemd/sleep.conf.d /etc/systemd/logind.conf.d; \
+        cp /usr/share/niello/handheld/sleep.conf /etc/systemd/sleep.conf.d/niello-handheld.conf; \
+        cp /usr/share/niello/handheld/logind.conf /etc/systemd/logind.conf.d/niello-handheld.conf; \
+        cp /usr/share/niello/handheld/70-niello-handheld.rules /etc/udev/rules.d/70-niello-handheld.rules; \
+        cp /usr/share/niello/handheld.kdl /etc/skel/.config/niri/handheld.kdl; \
+        cp /usr/share/niello/handheld-plugins.toml /etc/skel/.config/noctalia/plugins.toml; \
+        touch /etc/niello-handheld; \
+    fi
+# InputPlumber pin (spec 6.2): v0.69.0 is the first release fixing
+# CVE-2025-66005 and CVE-2025-14338 (SUSE audit of v0.67.0; the fix
+# commits are in the v0.69.0 changelog); 0.86.1 is the current
+# upstream stable (Dec 16, 2026) and the version Terra 44 carries.
+# The exact-version install above fails the build if Terra moves
+# past it, which is deliberate: the pin is reviewed, never floated.
+# PowerStation is the hardware layer primary (spec 9.1, Terra
+# 0.10.3); HHD is the documented fallback if the on-device M2
+# checklist fails PowerStation. wvkbd has no Fedora package; the
+# charlieqle/wvkbd COPR carries the Fedora 44 build of 0.19.4.
 
 # Corten is installed at first login via niello-init (brew_ensure "corten"),
 # not baked into the image — Homebrew categorically refuses to run as root,

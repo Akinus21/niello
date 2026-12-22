@@ -386,6 +386,13 @@ fi
     if [[ -f /etc/niello-surface ]]; then
         sync_skel ".config/niri/surface-display.kdl"
     fi
+    # Handheld variant: full-width column layout, named shelves and
+    # the internal-panel output block (config.kdl includes it
+    # optionally; skel only carries it in that variant).
+    if [[ -f /etc/niello-handheld ]]; then
+        sync_skel ".config/niri/handheld.kdl"
+        sync_skel ".config/noctalia/plugins.toml"
+    fi
 
     log "--- Homebrew ---"
     bootstrap_brew
@@ -843,6 +850,7 @@ IRONEOF
             "com.github.Matoking.protontricks"
             "net.davidotek.pupgui2"
             "com.heroicgameslauncher.hgl"
+            "net.lutris.Lutris"
         )
         for fp in "${GAMING_FLATPAKS[@]}"; do
             if ! flatpak list --user --app 2>/dev/null | grep -q "$fp"; then
@@ -856,6 +864,46 @@ IRONEOF
         done
     else
         ok "Gaming: not a gaming variant — skipping"
+    fi
+
+    if [[ -f /etc/niello-handheld ]]; then
+        log "--- Handheld setup ---"
+
+        # Steam Flatpak overrides (spec 10.1): the games library on
+        # the microSD mount and a home Games dir must be reachable
+        # from inside the sandbox.
+        if flatpak list --user --app 2>/dev/null | grep -q "com.valvesoftware.Steam"; then
+            bounded 120 flatpak override --user \
+                --filesystem=/run/media \
+                --filesystem="$HOME/Games" \
+                com.valvesoftware.Steam 2>&1 \
+                && ok "Handheld: Steam overrides applied" \
+                || warn "Handheld: Steam override failed"
+        fi
+
+        # MangoHud inside the Flatpak runtime (spec 10.5): the
+        # runtime extension must match the Steam runtime; flatpak
+        # resolves the right branch from the app's runtime.
+        if ! flatpak list --user 2>/dev/null | grep -q "org.freedesktop.Platform.VulkanLayer.MangoHud"; then
+            log "Handheld: installing MangoHud runtime extension..."
+            bounded 1800 flatpak install --user -y flathub \
+                org.freedesktop.Platform.VulkanLayer.MangoHud 2>&1 \
+                && ok "Handheld: MangoHud extension installed" \
+                || warn "Handheld: MangoHud extension install failed"
+        else
+            ok "Handheld: MangoHud extension (present)"
+        fi
+
+        # Tongs and the OSK are user units enabled globally in the
+        # image; report their state so a dead daemon is visible in
+        # the first-boot log instead of a silent dead pad.
+        for unit in tongs.service tongs-watchdog.service wvkbd.service; do
+            if systemctl --user is-enabled --quiet "$unit" 2>/dev/null; then
+                ok "Handheld: $unit enabled"
+            else
+                warn "Handheld: $unit NOT enabled"
+            fi
+        done
     fi
 
     log "--- CAC setup ---"

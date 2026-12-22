@@ -1,0 +1,65 @@
+# Handheld device constants (spec 9.1 and Gabriel's Q2 decision).
+# One data file for every supported handheld; Tongs selects the
+# entry at runtime from DMI data and scales its defaults to the
+# detected capability. No device constants live anywhere else.
+# The Rust copy in tongs/src/hardware.rs must match this file.
+
+[[device]]
+id = "rog-ally-2023-z1-extreme"
+dmi_match = ["RC71L"]
+cpu_match = "Z1 Extreme"
+tdp_min_w = 9
+tdp_max_w = 30
+levels = [10, 15, 25]
+turbo_ac_w = 30
+battery_wh = 40
+charge_limit_default_pct = 80
+refresh_presets = [120, 90, 60, 40]
+
+[[device]]
+id = "rog-ally-2023-z1"
+dmi_match = ["RC71L"]
+cpu_match = "Ryzen Z1"
+tdp_min_w = 9
+tdp_max_w = 30
+levels = [9, 13, 20]
+turbo_ac_w = 25
+battery_wh = 40
+charge_limit_default_pct = 80
+refresh_presets = [120, 90, 60, 40]
+
+[[device]]
+id = "rog-ally-x"
+dmi_match = ["RC72"]
+cpu_match = "Z1 Extreme"
+tdp_min_w = 9
+tdp_max_w = 30
+levels = [10, 17, 25]
+turbo_ac_w = 30
+battery_wh = 80
+charge_limit_default_pct = 80
+refresh_presets = [120, 90, 60, 40]
+
+[[device]]
+id = "legion-go"
+dmi_match = ["83E1", "Legion Go"]
+cpu_match = ""
+tdp_min_w = 9
+tdp_max_w = 30
+levels = [10, 15, 25]
+turbo_ac_w = 30
+battery_wh = 50
+charge_limit_default_pct = 80
+refresh_presets = [144, 90, 60, 40]
+
+[[device]]
+id = "generic-handheld"
+dmi_match = []
+cpu_match = ""
+tdp_min_w = 9
+tdp_max_w = 30
+levels = [10, 15, 25]
+turbo_ac_w = 30
+battery_wh = 40
+charge_limit_default_pct = 80
+refresh_presets = [120, 90, 60, 40]

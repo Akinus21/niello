@@ -1,0 +1,746 @@
+//! Tongs: Niello Handheld mode-arbitration daemon and CLI.
+//!
+//! Responsibilities are exactly the eight in spec Section 6.4:
+//! mode state machine, niri IPC, focus classification, focus
+//! history, shell surface control, hardware quick actions, escape
+//! watchdog, per-app profiles. Raw input devices belong to
+//! InputPlumber; sysfs power writes belong to the hardware daemon;
+//! window policy belongs to niri config. Tongs does none of those.
+
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use clap::{Parser, Subcommand};
+use tongs::classify::{classify_with_context, Class, WindowInfo};
+use tongs::hardware::{
+    detect_current, HardwareBackend, PowerStationBackend, TdpProfile,
+};
+use tongs::inputplumber::{InputPlumber, InterceptMode};
+use tongs::launch::GamescopePreset;
+use tongs::mode::{Action, Event, Mode, StateMachine};
+use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace};
+use tongs::pin::{AttemptOutcome, AttemptState, PinVerifier};
+use tongs::profile::OverrideTable;
+
+const PROFILE_DIR: &str = "/usr/share/inputplumber/profiles";
+const SHIPPED_OVERRIDES: &str = "/usr/share/niello/handheld/tongs-defaults.toml";
+
+#[derive(Parser)]
+#[command(name = "tongs", about = "Niello Handheld arbitration daemon and tools")]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the arbitration daemon (systemd user service entry).
+    Daemon,
+    /// Escape watchdog: keep the pad usable if the daemon dies
+    /// (spec 7.4). Run by tongs-watchdog.service.
+    Watchdog,
+    /// Launch a command, optionally inside a nested gamescope
+    /// (spec 10.3). Used in Steam/Heroic/Lutris wrapper fields.
+    Launch {
+        /// Use the battery gamescope preset (720p render, FSR, 40 Hz cap).
+        #[arg(long)]
+        battery: bool,
+        /// Force gamescope with the default quality preset.
+        #[arg(long)]
+        gamescope: bool,
+        /// The command to run, after --.
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
+    /// PIN management for the lock screen (spec 12).
+    Pin {
+        #[command(subcommand)]
+        cmd: PinCmd,
+    },
+    /// Print daemon state as key=value lines (plugin engine).
+    State,
+    /// List niri windows as id<TAB>app_id<TAB>title lines (plugin).
+    Windows,
+    /// Focus a niri window by id (plugin launcher Running section).
+    Focus { id: u64 },
+    /// Set the internal panel refresh rate in Hz (spec 9.3).
+    SetRefresh { hz: u32 },
+    /// Hardware quick actions (spec 9).
+    Hw {
+        #[command(subcommand)]
+        cmd: HwCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum PinCmd {
+    /// Set or replace the lock-screen PIN (prompts on the tty).
+    Set,
+    /// Verify a PIN against the stored verifier (for scripts/tests).
+    Verify { pin: String },
+    /// Report PIN state: configured, attempts left, latched off.
+    Status,
+    /// Clear the failure latch after a password unlock (spec 12).
+    ResetAfterPassword,
+}
+
+#[derive(Subcommand)]
+enum HwCmd {
+    /// Print the detected device profile and power state.
+    Info,
+    /// Set a TDP profile by name: silent, performance, turbo,
+    /// turbo-ac, or a wattage for custom.
+    SetTdp { profile: String },
+    /// Cycle to the next TDP profile.
+    CycleTdp,
+    /// Set the battery charge limit percent (60-100).
+    SetChargeLimit { pct: u32 },
+}
+
+fn profile_path(name: &str) -> String {
+    format!("{PROFILE_DIR}/{name}.yaml")
+}
+
+fn user_overrides_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home).join(".config/niello/tongs.toml")
+}
+
+fn load_overrides() -> OverrideTable {
+    OverrideTable::load(
+        Some(std::path::Path::new(SHIPPED_OVERRIDES)),
+        Some(&user_overrides_path()),
+    )
+    .unwrap_or_default()
+}
+
+// ── Shell surface control ────────────────────────────────────────
+
+fn noctalia_panel_toggle(panel: &str) {
+    let _ = std::process::Command::new("noctalia")
+        .args(["msg", "panel-toggle", panel])
+        .status();
+}
+
+fn toggle_osk() {
+    // wvkbd toggles visibility on SIGRTMIN (spec 6.7).
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else {
+                continue;
+            };
+            if let Ok(cmd) = std::fs::read_to_string(e.path().join("comm")) {
+                if cmd.trim().starts_with("wvkbd") {
+                    unsafe {
+                        libc::kill(pid, libc::SIGRTMIN());
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Daemon core (std threads; the niri stream is blocking IO) ────
+
+struct Shared {
+    mode: Mode,
+    tdp_profile_name: String,
+}
+
+struct DaemonCore {
+    sm: StateMachine,
+    ip: InputPlumber,
+    niri: Option<NiriClient>,
+    windows: HashMap<u64, NiriWindow>,
+    workspaces: HashMap<u64, NiriWorkspace>,
+    history: FocusHistory,
+    overrides: OverrideTable,
+    shared: Arc<Mutex<Shared>>,
+}
+
+impl DaemonCore {
+    fn apply(&mut self, actions: Vec<Action>) {
+        for a in actions {
+            match a {
+                Action::SetIntercept(s) => {
+                    let mode = InterceptMode::parse(s).unwrap_or(InterceptMode::All);
+                    let profile = if s == "PASS" {
+                        profile_path("niello-game")
+                    } else {
+                        profile_path("niello-shell")
+                    };
+                    if let Err(e) = self.ip.apply_mode(mode, &profile) {
+                        eprintln!("tongs: inputplumber apply_mode failed: {e}");
+                    }
+                }
+                Action::SetProfile(_) => {
+                    // Profile is applied together with the intercept
+                    // mode in apply_mode; nothing separate to do.
+                }
+                Action::OpenQuickSettings => {
+                    noctalia_panel_toggle("akinus/niello-handheld:quick");
+                }
+                Action::RefocusGame => {
+                    if let (Some(niri), Some(id)) = (&self.niri, self.history.current()) {
+                        let _ = niri.focus_window(id);
+                    }
+                }
+                Action::None => {}
+            }
+        }
+        if let Ok(mut sh) = self.shared.lock() {
+            sh.mode = self.sm.mode();
+        }
+    }
+
+    fn on_focus(&mut self, id: Option<u64>) {
+        let now = Instant::now();
+        match id {
+            Some(wid) => {
+                self.history.record_focus(wid);
+                if let Some(w) = self.windows.get(&wid).cloned() {
+                    let ws_name = w
+                        .workspace_id
+                        .and_then(|i| self.workspaces.get(&i))
+                        .and_then(|ws| ws.name.clone())
+                        .unwrap_or_default();
+                    let info: WindowInfo = w.to_window_info(&ws_name);
+                    let class = classify_with_context(
+                        &info,
+                        &self.overrides,
+                        ws_name.eq_ignore_ascii_case("games"),
+                    );
+                    let ev = match class {
+                        Class::Game => Event::FocusGame,
+                        Class::App => Event::FocusShell,
+                    };
+                    let acts = self.sm.handle(ev, now);
+                    self.apply(acts);
+                }
+            }
+            None => {
+                let acts = self.sm.handle(Event::FocusShell, now);
+                self.apply(acts);
+            }
+        }
+    }
+
+    fn run(&mut self) {
+        // Failure posture: set a sane starting mode for the focus
+        // state we can see, then follow the event stream.
+        let startup = StateMachine::startup_actions(false);
+        self.apply(startup);
+        let niri = match &self.niri {
+            Some(n) => match n.event_stream() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("tongs: cannot open niri event stream: {e}");
+                    return;
+                }
+            },
+            None => {
+                eprintln!("tongs: no niri socket; daemon idle (not in a niri session)");
+                return;
+            }
+        };
+        let mut reader = niri;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if let Ok(ev) = tongs::niri::parse_event(&line) {
+                        match ev {
+                            NiriEvent::WindowsChanged(wins) => {
+                                let before: Vec<u64> =
+                                    self.windows.keys().copied().collect();
+                                self.windows =
+                                    wins.into_iter().map(|w| (w.id, w)).collect();
+                                for old in before {
+                                    if !self.windows.contains_key(&old) {
+                                        self.history.forget(old);
+                                        let acts = self
+                                            .sm
+                                            .handle(Event::GameClosed, Instant::now());
+                                        self.apply(acts);
+                                        if let Some(niri) = &self.niri {
+                                            if let Some(target) =
+                                                self.history.refocus_target(old)
+                                            {
+                                                let _ = niri.focus_window(target);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            NiriEvent::WorkspacesChanged(ws) => {
+                                self.workspaces =
+                                    ws.into_iter().map(|w| (w.id, w)).collect();
+                            }
+                            NiriEvent::WindowFocusChanged(id) => self.on_focus(id),
+                            NiriEvent::WindowClosed(id) => {
+                                self.windows.remove(&id);
+                                self.history.forget(id);
+                            }
+                            NiriEvent::Other(_) => {}
+                        }
+                    }
+                    let acts = self.sm.tick(Instant::now());
+                    self.apply(acts);
+                }
+                Err(e) => {
+                    eprintln!("tongs: niri stream error: {e}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// ── DBus session service for the Noctalia plugin ─────────────────
+
+struct TongsService {
+    shared: Arc<Mutex<Shared>>,
+    device: &'static tongs::hardware::DeviceProfile,
+}
+
+#[zbus::interface(name = "org.niello.Tongs")]
+impl TongsService {
+    fn mode(&self) -> String {
+        match self.shared.lock().map(|s| s.mode) {
+            Ok(Mode::Shell) => "shell".to_string(),
+            Ok(Mode::Game) => "game".to_string(),
+            Err(_) => "unknown".to_string(),
+        }
+    }
+
+    fn device_profile(&self) -> String {
+        self.device.id.to_string()
+    }
+
+    fn tdp_profile(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.tdp_profile_name.clone())
+            .unwrap_or_else(|_| "performance".to_string())
+    }
+
+    fn power_state(&self) -> (i32, bool, u32) {
+        let mut backend = PowerStationBackend::new();
+        match backend.get_power_state() {
+            Ok(st) => (
+                st.tdp_w.map(|w| w as i32).unwrap_or(-1),
+                st.on_ac,
+                st.battery_pct.unwrap_or(0),
+            ),
+            Err(_) => (-1, false, 0),
+        }
+    }
+
+    fn set_tdp_profile(&self, name: String) -> zbus::fdo::Result<()> {
+        set_tdp_by_name(&name).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        if let Ok(mut sh) = self.shared.lock() {
+            sh.tdp_profile_name = name;
+        }
+        Ok(())
+    }
+
+    fn open_launcher(&self) {
+        noctalia_panel_toggle("akinus/niello-handheld:launcher");
+    }
+
+    fn open_quick_settings(&self) {
+        noctalia_panel_toggle("akinus/niello-handheld:quick");
+    }
+
+    fn toggle_osk(&self) {
+        toggle_osk();
+    }
+
+    fn verify_pin(&self, pin: String) -> String {
+        pin_attempt(&pin)
+    }
+}
+
+fn pin_attempt(pin: &str) -> String {
+    let vpath = tongs::pin::default_verifier_path();
+    let spath = tongs::pin::default_state_path();
+    let verifier = match PinVerifier::load(&vpath) {
+        Ok(v) => v,
+        Err(_) => return "not-configured".to_string(),
+    };
+    let mut state = AttemptState::load(&spath);
+    let outcome = state.attempt(&verifier, pin, SystemTime::now());
+    let _ = state.save(&spath);
+    match outcome {
+        AttemptOutcome::Ok => "ok".to_string(),
+        AttemptOutcome::WrongPin { attempts_left } => format!("wrong:{attempts_left}"),
+        AttemptOutcome::Backoff { retry_after } => {
+            format!("backoff:{}", retry_after.as_secs())
+        }
+        AttemptOutcome::PinDisabled => "disabled".to_string(),
+    }
+}
+
+fn set_tdp_by_name(name: &str) -> anyhow::Result<()> {
+    let dev = detect_current();
+    let mut backend = PowerStationBackend::new();
+    let st = backend.get_power_state()?;
+    let profile = match name.to_lowercase().as_str() {
+        "silent" => TdpProfile::Silent,
+        "performance" => TdpProfile::Performance,
+        "turbo" => TdpProfile::Turbo,
+        "turbo-ac" | "turbo_ac" => TdpProfile::TurboAc,
+        other => {
+            let w: u32 = other
+                .parse()
+                .map_err(|_| anyhow::anyhow!("unknown TDP profile: {name}"))?;
+            TdpProfile::Custom(w)
+        }
+    };
+    if !profile.available(st.on_ac) {
+        anyhow::bail!("{name} is only available on AC power");
+    }
+    backend.set_tdp_w(profile.watts(dev, st.on_ac))
+}
+
+// ── Watchdog (spec 7.4) ──────────────────────────────────────────
+
+fn watchdog() -> anyhow::Result<()> {
+    // One job: if the daemon is dead, leave the pad in game profile
+    // with PASS intercept (usable in the current app, reclaim still
+    // armed at the InputPlumber level) and restart the daemon.
+    let ip = InputPlumber::new();
+    let mut inactive_checks = 0u32;
+    loop {
+        let active = std::process::Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", "tongs.service"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if active {
+            inactive_checks = 0;
+        } else {
+            inactive_checks += 1;
+            if inactive_checks >= 2 {
+                let _ = ip.apply_mode(
+                    InterceptMode::Pass,
+                    &profile_path("niello-game"),
+                );
+                let _ = std::process::Command::new("systemctl")
+                    .args(["--user", "start", "tongs.service"])
+                    .status();
+                inactive_checks = 0;
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+// ── Entry points ─────────────────────────────────────────────────
+
+async fn run_daemon() -> anyhow::Result<()> {
+    let shared = Arc::new(Mutex::new(Shared {
+        mode: Mode::Shell,
+        tdp_profile_name: "performance".to_string(),
+    }));
+    let core_shared = shared.clone();
+    std::thread::spawn(move || {
+        let mut core = DaemonCore {
+            sm: StateMachine::new(),
+            ip: InputPlumber::new(),
+            niri: NiriClient::from_env().ok(),
+            windows: HashMap::new(),
+            workspaces: HashMap::new(),
+            history: FocusHistory::default(),
+            overrides: load_overrides(),
+            shared: core_shared,
+        };
+        core.run();
+    });
+    let service = TongsService {
+        shared,
+        device: detect_current(),
+    };
+    let _conn = zbus::connection::Builder::session()?
+        .name("org.niello.Tongs")?
+        .serve_at("/org/niello/Tongs", service)?
+        .build()
+        .await?;
+    std::future::pending::<()>().await;
+    Ok(())
+}
+
+fn run_launch(battery: bool, gamescope: bool, command: Vec<String>) -> anyhow::Result<()> {
+    let preset = if battery {
+        GamescopePreset::battery()
+    } else if gamescope {
+        GamescopePreset {
+            enabled: true,
+            ..Default::default()
+        }
+    } else {
+        GamescopePreset::default()
+    };
+    let wrapped = preset.wrap(&command);
+    let status = std::process::Command::new(&wrapped[0])
+        .args(&wrapped[1..])
+        .status()?;
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+fn run_pin(cmd: PinCmd) -> anyhow::Result<()> {
+    let vpath = tongs::pin::default_verifier_path();
+    let spath = tongs::pin::default_state_path();
+    match cmd {
+        PinCmd::Set => {
+            let pin = rpassword_prompt()?;
+            let mut salt = [0u8; 16];
+            fill_random(&mut salt);
+            let v = PinVerifier::new(&pin, salt)?;
+            if let Some(parent) = vpath.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            v.save(&vpath)?;
+            println!("PIN set (verifier at {})", vpath.display());
+            Ok(())
+        }
+        PinCmd::Verify { pin } => {
+            let outcome = pin_attempt(&pin);
+            println!("{outcome}");
+            if outcome == "ok" {
+                Ok(())
+            } else {
+                std::process::exit(1);
+            }
+        }
+        PinCmd::Status => {
+            let configured = vpath.exists();
+            let st = AttemptState::load(&spath);
+            println!(
+                "configured={} failures={} pin_disabled={}",
+                configured, st.failures, st.pin_disabled
+            );
+            Ok(())
+        }
+        PinCmd::ResetAfterPassword => {
+            let mut st = AttemptState::load(&spath);
+            st.reset_after_password_unlock();
+            st.save(&spath)?;
+            println!("PIN attempt state reset");
+            Ok(())
+        }
+    }
+}
+
+fn rpassword_prompt() -> anyhow::Result<String> {
+    // Minimal tty prompt without an extra crate: read a line from
+    // /dev/tty with echo disabled via stty.
+    let _ = std::process::Command::new("stty")
+        .args(["-echo", "-F", "/dev/tty"])
+        .status();
+    eprint!("New PIN (min {} digits): ", tongs::pin::MIN_PIN_LEN);
+    let mut line = String::new();
+    {
+        let tty = std::fs::File::open("/dev/tty")?;
+        let mut reader = std::io::BufReader::new(tty);
+        reader.read_line(&mut line)?;
+    }
+    let _ = std::process::Command::new("stty")
+        .args(["echo", "-F", "/dev/tty"])
+        .status();
+    eprintln!();
+    Ok(line.trim().to_string())
+}
+
+fn fill_random(buf: &mut [u8]) {
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(buf);
+    }
+}
+
+fn run_hw(cmd: HwCmd) -> anyhow::Result<()> {
+    let dev = detect_current();
+    match cmd {
+        HwCmd::Info => {
+            let mut backend = PowerStationBackend::new();
+            let st = backend.get_power_state()?;
+            println!("device={}", dev.id);
+            println!("tdp_range={}..{}W", dev.tdp_min_w, dev.tdp_max_w);
+            println!("tdp_w={:?}", st.tdp_w);
+            println!("on_ac={}", st.on_ac);
+            println!("battery_pct={:?}", st.battery_pct);
+            println!("charge_limit_pct={:?}", st.charge_limit_pct);
+            Ok(())
+        }
+        HwCmd::SetTdp { profile } => {
+            set_tdp_by_name(&profile)?;
+            println!("tdp profile set: {profile}");
+            Ok(())
+        }
+        HwCmd::CycleTdp => {
+            let mut backend = PowerStationBackend::new();
+            let st = backend.get_power_state()?;
+            let cur = st.tdp_w.unwrap_or(dev.levels[1].1);
+            let levels = [
+                dev.levels[0].1,
+                dev.levels[1].1,
+                dev.levels[2].1,
+                dev.turbo_ac_w,
+            ];
+            let next = levels
+                .iter()
+                .copied()
+                .filter(|w| *w != dev.turbo_ac_w || st.on_ac)
+                .find(|w| *w > cur)
+                .unwrap_or(dev.levels[0].1);
+            backend.set_tdp_w(next.clamp(dev.tdp_min_w, dev.tdp_max_w))?;
+            println!("tdp set: {next}W");
+            Ok(())
+        }
+        HwCmd::SetChargeLimit { pct } => {
+            if !(60..=100).contains(&pct) {
+                anyhow::bail!("charge limit must be 60..=100");
+            }
+            let mut backend = PowerStationBackend::new();
+            backend.set_charge_limit_pct(pct)?;
+            println!("charge limit set: {pct}%");
+            Ok(())
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Cmd::Daemon => run_daemon().await,
+        Cmd::Watchdog => watchdog(),
+        Cmd::Launch {
+            battery,
+            gamescope,
+            command,
+        } => run_launch(battery, gamescope, command),
+        Cmd::Pin { cmd } => run_pin(cmd),
+        Cmd::State => run_state(),
+        Cmd::Windows => run_windows(),
+        Cmd::Focus { id } => {
+            let niri = NiriClient::from_env()?;
+            niri.focus_window(id)
+        }
+        Cmd::SetRefresh { hz } => run_set_refresh(hz),
+        Cmd::Hw { cmd } => run_hw(cmd),
+    }
+}
+
+fn run_state() -> anyhow::Result<()> {
+    // Daemon state via its session DBus service; fields fall back to
+    // hardware-only values when the daemon is not running.
+    let get = |method: &str| -> Option<String> {
+        let out = std::process::Command::new("busctl")
+            .args([
+                "--user", "call", "org.niello.Tongs", "/org/niello/Tongs",
+                "org.niello.Tongs", method,
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // Reply shape: s "shell"
+        let v = text.trim().trim_start_matches("s ").trim_matches('"');
+        Some(v.to_string())
+    };
+    let dev = detect_current();
+    let mut backend = PowerStationBackend::new();
+    let st = backend.get_power_state().unwrap_or_default();
+    println!("mode={}", get("Mode").unwrap_or_else(|| "unknown".into()));
+    println!("device={}", dev.id);
+    println!("tdp_profile={}", get("TdpProfile").unwrap_or_else(|| "performance".into()));
+    println!("tdp_w={}", st.tdp_w.map(|w| w.to_string()).unwrap_or_else(|| "-1".into()));
+    println!("on_ac={}", st.on_ac);
+    println!("battery_pct={}", st.battery_pct.map(|b| b.to_string()).unwrap_or_else(|| "0".into()));
+    Ok(())
+}
+
+fn run_windows() -> anyhow::Result<()> {
+    let niri = NiriClient::from_env()?;
+    let reply = niri_request_windows(&niri)?;
+    let v: serde_json::Value = serde_json::from_str(reply.trim())?;
+    let wins = v
+        .get("Ok")
+        .and_then(|o| o.get("Windows"))
+        .and_then(|w| w.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for w in wins {
+        let id = w.get("id").and_then(|i| i.as_u64()).unwrap_or(0);
+        let app = w.get("app_id").and_then(|a| a.as_str()).unwrap_or("");
+        let title = w.get("title").and_then(|t| t.as_str()).unwrap_or("");
+        let title = title.replace(['\t', '\n'], " ");
+        println!("{id}\t{app}\t{title}");
+    }
+    Ok(())
+}
+
+fn niri_request_windows(niri: &NiriClient) -> anyhow::Result<String> {
+    // Reuse the client's socket through a one-shot request by
+    // opening a second connection via the public event-stream path
+    // is wrong for a request; use a direct socket write instead.
+    let path = tongs::niri::socket_path()
+        .ok_or_else(|| anyhow::anyhow!("NIRI_SOCKET is not set"))?;
+    use std::io::{BufRead, BufReader, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+    stream.write_all(b"\"Windows\"\n")?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let _ = niri;
+    Ok(line)
+}
+
+fn run_set_refresh(hz: u32) -> anyhow::Result<()> {
+    let path = tongs::niri::socket_path()
+        .ok_or_else(|| anyhow::anyhow!("NIRI_SOCKET is not set"))?;
+    use std::io::{BufRead, BufReader, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(&path)?;
+    stream.write_all(b"\"Outputs\"\n")?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let v: serde_json::Value = serde_json::from_str(line.trim())?;
+    let outputs = v
+        .get("Ok")
+        .and_then(|o| o.get("Outputs"))
+        .and_then(|o| o.as_object())
+        .cloned()
+        .unwrap_or_default();
+    // Internal panel first (eDP), else the first output with a
+    // current mode.
+    let mut names: Vec<&String> = outputs.keys().collect();
+    names.sort_by_key(|n| !n.starts_with("eDP"));
+    for name in names {
+        let out = &outputs[name];
+        let cur = &out["current_mode"];
+        if cur.is_null() {
+            continue;
+        }
+        let modes = out["modes"].as_array().cloned().unwrap_or_default();
+        let m = &modes[cur.as_u64().unwrap_or(0) as usize];
+        let w = m["width"].as_u64().unwrap_or(1920);
+        let h = m["height"].as_u64().unwrap_or(1080);
+        let mode = format!("{w}x{h}@{hz}.000");
+        let niri = NiriClient::from_env()?;
+        niri.set_output_mode(name, &mode)?;
+        println!("output {name} set to {mode}");
+        return Ok(());
+    }
+    anyhow::bail!("no output with a current mode found")
+}

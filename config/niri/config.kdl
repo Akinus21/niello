@@ -435,3 +435,4 @@ include "./noctalia.kdl"
 // Surface variant only: explicit 120 Hz + VRR internal panel.
 // Absent on other variants, hence optional.
 include optional=true "./surface-display.kdl"
+include optional=true "./handheld.kdl"

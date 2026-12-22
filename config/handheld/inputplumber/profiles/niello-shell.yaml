@@ -1,0 +1,13 @@
+# Niello Handheld shell profile for InputPlumber (spec 6.5).
+# In shell mode InputPlumber runs intercept ALL and Tongs consumes
+# the pad over DBus; this profile additionally maps the pad to the
+# virtual keyboard and mouse targets so desktop apps that never see
+# Tongs still receive real keys (A = Return, D-pad = arrows) and a
+# pointer from the right stick.
+version: 1
+name: niello-shell
+source_devices: []
+target_devices:
+  - keyboard
+  - mouse
+  - gamepad:xbox-series

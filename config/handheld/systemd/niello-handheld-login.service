@@ -1,0 +1,13 @@
+[Unit]
+Description=Niello Handheld: greetd autologin for the primary user
+ConditionPathExists=/etc/niello-handheld
+Before=greetd.service
+Wants=greetd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/niello-handheld-login
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

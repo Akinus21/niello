@@ -1,0 +1,11 @@
+# Niello Handheld game profile for InputPlumber (spec 7.1).
+# One-to-one: the composite pad maps straight onto the virtual
+# gamepad target with no remapping, so Steam Input (for Steam
+# titles) or the game itself sees exactly the physical pad.
+# Intercept mode in game mode is PASS, set by Tongs: only the
+# Guide-class button is intercepted, and it is the reclaim.
+version: 1
+name: niello-game
+source_devices: []
+target_devices:
+  - gamepad:xbox-series

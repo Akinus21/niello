@@ -71,6 +71,13 @@ jobs:
             test -x /usr/bin/tongs
             ls /usr/lib/modules/*/kernel/drivers/input/joystick/xpad.ko* > /dev/null
             ls /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko* > /dev/null
+            ls /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko* > /dev/null
+            modinfo /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko* | grep -q "00001ABE"
+            ! modinfo /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko* | grep -q "00001ABE"
+            allyko=$(ls /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko*)
+            case "$allyko" in *.xz) xz -dc "$allyko";; *.zst) zstd -dc "$allyko";; *.gz) gzip -dc "$allyko";; *) cat "$allyko";; esac | grep -a -q "ALLY_GAMEPAD_MODE_GAMEPAD"
+            find /usr/lib/modules -name "ff-memless.ko*" | grep -q .
+            find /usr/lib/modules -name "led-class-multicolor.ko*" | grep -q .
             test -f /usr/lib/systemd/user/niello-init.service
             test -f /usr/lib/systemd/user/niello-init.timer
             test -f /usr/lib/systemd/user/noctalia.service

@@ -93,3 +93,21 @@ window-rule {
     match app-id=r#"firefox$"# title="^Picture-in-Picture$"
     open-floating true
 }
+
+// Pad focus and move binds (Gabriel, Dec 22, 2026). The shell
+// profile maps the D-pad to F13-F16 — keys no physical keyboard
+// produces, so they cannot collide with app keys, and plain
+// arrows stay free for apps and the left stick. RB in the profile
+// holds Meta+Shift, which turns the same keys into the move
+// actions (the desktop's move semantics, with the modifier
+// arriving from the pad itself).
+binds {
+    F13 { focus-column-left; }
+    F14 { focus-column-right; }
+    F15 { focus-window-up; }
+    F16 { focus-window-down; }
+    Mod+Shift+F13 { move-column-left; }
+    Mod+Shift+F14 { move-column-right; }
+    Mod+Shift+F15 { move-window-up; }
+    Mod+Shift+F16 { move-window-down; }
+}

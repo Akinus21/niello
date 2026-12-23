@@ -1072,12 +1072,16 @@ RUN if [ "$HANDHELD" = "true" ]; then \
             echo "ERROR: HANDHELD=true requires GAMING=true" >&2; exit 1; \
         fi; \
         test -x /usr/bin/tongs || { echo "ERROR: Tongs missing (build-native HANDHELD gate failed)" >&2; exit 1; }; \
-        dnf install -y inputplumber-0.86.1 powerstation brightnessctl 'dnf5-command(copr)'; \
-        dnf copr enable -y charlieqle/wvkbd; \
+        dnf install -y inputplumber-0.86.1 powerstation brightnessctl; \
+        curl -fsSL -o /etc/yum.repos.d/charlieqle-wvkbd.repo https://copr.fedorainfracloud.org/coprs/charlieqle/wvkbd/repo/fedora-44/charlieqle-wvkbd-fedora-44.repo; \
         dnf install -y wvkbd-mobintl; \
         test -x /usr/bin/wvkbd-mobintl || { echo "ERROR: wvkbd-mobintl missing after COPR install" >&2; exit 1; }; \
         test -x /usr/bin/inputplumber || { echo "ERROR: inputplumber missing after install" >&2; exit 1; }; \
         test -x /usr/bin/powerstation || { echo "ERROR: powerstation missing after install" >&2; exit 1; }; \
+        KVER="$(ls /usr/lib/modules | head -n1)"; \
+        KV="${KVER%.x86_64}"; \
+        dnf install -y "https://kojipkgs.fedoraproject.org/packages/kernel/${KV%%-*}/${KV#*-}/x86_64/kernel-modules-extra-${KV}.x86_64.rpm" || dnf install -y "kernel-modules-extra-${KV}"; \
+        ls /usr/lib/modules/"${KVER}"/kernel/drivers/input/joystick/xpad.ko* > /dev/null || { echo "ERROR: xpad.ko missing after kernel-modules-extra install" >&2; exit 1; }; \
         systemctl enable inputplumber.service powerstation.service; \
         mkdir -p /usr/share/inputplumber/profiles; \
         cp /usr/share/niello/handheld/inputplumber-profiles/*.yaml /usr/share/inputplumber/profiles/; \
@@ -1108,15 +1112,34 @@ RUN if [ "$HANDHELD" = "true" ]; then \
 # checklist fails PowerStation. wvkbd has no Fedora package; the
 # charlieqle/wvkbd COPR carries the Fedora 44 build of 0.19.4.
 # wvkbd postmortem (Dec 22, 2026): nightly-handheld run 51173642831
-# shipped without wvkbd-mobintl while reporting success. Its log
-# shows dnf5 rejecting the step outright — Unknown argument "copr"
-# — because the dnf5 plugins package was never installed, and the
-# failure was invisible because the old line chained the enable and
-# the install with &&, and a non-final command in an && list is
-# exempt from set -e. The install line above now pulls
-# 'dnf5-command(copr)' first, the enable and install are separate
-# statements (so set -e bites), and the test -x gates fail the
-# build if any of the three handheld binaries is absent.
+# shipped without wvkbd-mobintl while reporting success. Two layers:
+# (1) its log shows dnf5 rejecting the step outright — Unknown
+# argument "copr" — because the dnf5 plugins package was never
+# installed, and the failure was invisible because the old line
+# chained the enable and the install with &&, and a non-final
+# command in an && list is exempt from set -e. (2) Even with the
+# plugin, `dnf copr enable` derives its chroot from /etc/os-release,
+# and this image brands ID=niello (COPYd early, above) — the chroot
+# would be niello-44-x86_64, which the COPR does not publish; the
+# same derivation failure was observed on device with the hhd COPR.
+# The install above therefore skips the plugin entirely and writes
+# the COPR .repo file directly: it pins fedora-$releasever
+# explicitly, immune to the image branding, and the test -x gates
+# fail the build if any of the three handheld binaries is absent.
+# kernel-modules-extra (xpad.ko for docked/generic Xbox pads) is
+# installed for the EXACT shipped kernel: the Koji URL is primary
+# because the live repos only carry the newest kernel build, and
+# the bare package name would drag in a second kernel; the repo
+# name-version form is the fallback, and the xpad gate fails loud.
+# ROG Ally gamepad driver status (Dec 22, 2026): no separate
+# hid-asus-rog driver exists for this kernel in any public tree —
+# upstream torvalds/linux, Fedora kernel-ark, the Bazzite kernel
+# repo, COPR and the AUR were all checked; CONFIG_HID_ASUS_ROG
+# appears in none of them, and hid-asus-rog.c exists only in a 2017
+# namesake repo. The base kernel already ships hid-asus.ko, which
+# carries the ROG Ally support upstream (QUIRK_ROG_ALLY_XPAD, with
+# an MCU >= 319 gate in the driver). Do not substitute HHD: it
+# hard-conflicts with inputplumber 0.86.1 at the packaging level.
 # wvkbd follows the Noctalia theme via niello-wvkbd-retheme: the
 # script reads the active palette out of colors.json and rewrites
 # wvkbd's ExecStart drop-in with the palette colors; the

@@ -75,9 +75,9 @@ jobs:
             modinfo /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko* | grep -q "00001ABE"
             ! modinfo /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko* | grep -q "00001ABE"
             allyko=$(ls /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko*)
-            case "$allyko" in *.xz) xz -dc "$allyko";; *.zst) zstd -dc "$allyko";; *.gz) gzip -dc "$allyko";; *) cat "$allyko";; esac | grep -a -q "gamepad_modes_available"
-            find /usr/lib/modules -name "ff-memless.ko*" | grep -q .
-            find /usr/lib/modules -name "led-class-multicolor.ko*" | grep -q .
+            case "$allyko" in *.xz) xz -dc "$allyko";; *.zst) zstd -dc "$allyko";; *.gz) gzip -dc "$allyko";; *) cat "$allyko";; esac | grep -a "gamepad_modes_available" > /dev/null
+            test -n "$(find /usr/lib/modules -name "ff-memless.ko*" -print -quit)"
+            test -n "$(find /usr/lib/modules -name "led-class-multicolor.ko*" -print -quit)"
             test -f /usr/lib/systemd/user/niello-init.service
             test -f /usr/lib/systemd/user/niello-init.timer
             test -f /usr/lib/systemd/user/noctalia.service

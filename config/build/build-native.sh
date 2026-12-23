@@ -245,14 +245,18 @@ if [ "${HANDHELD:-false}" = "true" ]; then
         echo "ERROR: hid-asus still claims the ROG Ally (guard not in effect)" >&2
         exit 1
     fi
+    # No grep -q on the decompression stream: under pipefail, grep
+    # exiting on first match SIGPIPEs the decompressor and the
+    # pipeline reports failure even when the marker is present
+    # (this false-fired twice in CI). Full-scan grep instead.
     case "$ALLYKO" in
         *.xz) xz -dc "$ALLYKO" ;; *.zst) zstd -dc "$ALLYKO" ;;
         *.gz) gzip -dc "$ALLYKO" ;; *) cat "$ALLYKO" ;;
-    esac | grep -a -q "gamepad_modes_available" \
+    esac | grep -a "gamepad_modes_available" > /dev/null \
         || { echo "ERROR: ally gamepad marker missing from asus-ally-hid" >&2; exit 1; }
-    find "/usr/lib/modules/${KVER}/kernel" -name 'ff-memless.ko*' | grep -q . \
+    [ -n "$(find "/usr/lib/modules/${KVER}/kernel" -name 'ff-memless.ko*' -print -quit)" ] \
         || { echo "ERROR: ff-memless (asus-ally-hid dependency) missing" >&2; exit 1; }
-    find "/usr/lib/modules/${KVER}/kernel" -name 'led-class-multicolor.ko*' | grep -q . \
+    [ -n "$(find "/usr/lib/modules/${KVER}/kernel" -name 'led-class-multicolor.ko*' -print -quit)" ] \
         || { echo "ERROR: led-class-multicolor (asus-ally-hid dependency) missing" >&2; exit 1; }
     echo "asus-ally-hid: installed for kernel ${KVER} (stock hid-asus compression: ${EXT})"
     dnf remove -y patch

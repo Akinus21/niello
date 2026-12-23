@@ -699,8 +699,13 @@ COPY config/build/build-native.sh /tmp/build-native.sh
 # from ~/workspace/niello-handheld/tongs) and compiled by
 # build-native.sh only when HANDHELD=true.
 COPY config/build/tongs/ /tmp/tongs-src/
+# asus-ally-hid source is vendored in the repo (config/build/
+# asus-ally-hid, Luke Jones's ROG Ally gamepad driver, pinned commit
+# in its PROVENANCE.md) and compiled by build-native.sh, together
+# with a guard-patched hid-asus, only when HANDHELD=true.
+COPY config/build/asus-ally-hid/ /tmp/asus-ally-hid-src/
 ARG HANDHELD=false
-RUN HANDHELD=$HANDHELD bash /tmp/build-native.sh && rm -f /tmp/build-native.sh && rm -rf /tmp/tongs-src
+RUN HANDHELD=$HANDHELD bash /tmp/build-native.sh && rm -f /tmp/build-native.sh && rm -rf /tmp/tongs-src /tmp/asus-ally-hid-src
 
 # ── Tool icon family ─────────────────────────────────────────
 # Letter-mark icons derived from the Niello emblem (assets/icons/
@@ -1131,15 +1136,26 @@ RUN if [ "$HANDHELD" = "true" ]; then \
 # because the live repos only carry the newest kernel build, and
 # the bare package name would drag in a second kernel; the repo
 # name-version form is the fallback, and the xpad gate fails loud.
-# ROG Ally gamepad driver status (Dec 22, 2026): no separate
-# hid-asus-rog driver exists for this kernel in any public tree —
-# upstream torvalds/linux, Fedora kernel-ark, the Bazzite kernel
-# repo, COPR and the AUR were all checked; CONFIG_HID_ASUS_ROG
-# appears in none of them, and hid-asus-rog.c exists only in a 2017
-# namesake repo. The base kernel already ships hid-asus.ko, which
-# carries the ROG Ally support upstream (QUIRK_ROG_ALLY_XPAD, with
-# an MCU >= 319 gate in the driver). Do not substitute HHD: it
-# hard-conflicts with inputplumber 0.86.1 at the packaging level.
+# ROG Ally gamepad driver status (Dec 23, 2026): no hid-asus-rog
+# driver exists in any public tree — that claim was checked and
+# corrected Dec 22. What ships now is Luke Jones's standalone
+# asus-ally-hid driver, vendored at config/build/asus-ally-hid
+# (pinned commit in its PROVENANCE.md) and compiled in
+# build-native.sh against the shipped kernel, together with a
+# guard-patched hid-asus that no longer claims the Ally IDs
+# (0b05:1abe / 0b05:1b4c), so the ally driver binds the pad.
+# Stock hid-asus alone never gives a working gamepad: its Ally
+# support is QUIRK_ROG_ALLY_XPAD, the MCU xpad-mode/suspend path —
+# and the ROG_ALLY_MIN_MCU 319 constant in it is a suspend-warning
+# threshold only, NOT a gate on gamepad support (an earlier note
+# here claimed otherwise; it was wrong). Denis Benato's upstream
+# series is this same driver being folded into hid-asus; it
+# targets linux-next and does not apply to the shipped 7.3
+# kernel, so the vendored driver carries the pad until Fedora's
+# kernel picks the series up. Bazzite never shipped this driver
+# (its patchwork removes the Ally quirk and relies on the MCU
+# xpad-mode path). Do not substitute HHD: it hard-conflicts with
+# inputplumber 0.86.1 at the packaging level.
 # wvkbd follows the Noctalia theme via niello-wvkbd-retheme: the
 # script reads the active palette out of colors.json and rewrites
 # wvkbd's ExecStart drop-in with the palette colors; the

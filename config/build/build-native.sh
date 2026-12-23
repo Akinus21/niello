@@ -152,6 +152,113 @@ if [ "${HANDHELD:-false}" = "true" ]; then
     rm -rf /tmp/tongs /tmp/cargo-home
 fi
 
+# ── ASUS Ally HID (Niello Handheld only, core component: fatal) ───
+# The ROG Ally gamepad (USB 0b05:1abe) speaks a vendor HID protocol
+# that stock hid-asus only half-claims: QUIRK_ROG_ALLY_XPAD gives it
+# the MCU suspend hack, not a gamepad, so the pad is dead under the
+# shipped kernel. The full gamepad driver is Luke Jones's standalone
+# asus-ally-hid, vendored in config/build/asus-ally-hid (pinned
+# commit, see PROVENANCE.md there). Denis Benato's in-review
+# upstream series is the same work being folded into hid-asus; it
+# targets linux-next and does not apply to this kernel. Like Tongs,
+# a failure here must fail the handheld image (spec 3.1 fail-loud).
+#
+# Two modules are built against the EXACT shipped kernel:
+#   asus-ally-hid.ko — Jones's driver, upstream Makefile, built with
+#     CONFIG_ASUS_ALLY_HID=m on the make line so its obj- line fires.
+#   hid-asus.ko — the shipped kernel's own hid-asus.c (fetched from
+#     the stable tree at the matching tag; Fedora's redhat patch
+#     touches zero drivers/hid files, byte-identical for 7.3.10)
+#     plus Jones's IS_REACHABLE guard patch, so hid-asus stops
+#     claiming the Ally IDs and the ally driver binds instead.
+# kernel-devel is installed for the exact kernel (Koji URL primary,
+# repo name-version fallback — the Containerfile's
+# kernel-modules-extra pattern) and swept out again by the -devel
+# removal below; `patch` is removed at the end of this block.
+if [ "${HANDHELD:-false}" = "true" ]; then
+    echo "HANDHELD=true: building asus-ally-hid from vendored source"
+    KVER="$(ls /usr/lib/modules | head -n1)"
+    KV="${KVER%.x86_64}"
+    KREL="${KV%%-*}"
+    dnf install -y "https://kojipkgs.fedoraproject.org/packages/kernel/${KREL}/${KV#*-}/x86_64/kernel-devel-${KV}.x86_64.rpm" \
+        || dnf install -y "kernel-devel-${KV}"
+    dnf install -y patch
+    KTREE="/usr/src/kernels/${KVER}"
+    test -f "${KTREE}/Module.symvers" \
+        || { echo "ERROR: kernel-devel tree incomplete at ${KTREE}" >&2; exit 1; }
+    ALLYWORK=/tmp/ally-build
+    rm -rf "$ALLYWORK" && mkdir -p "$ALLYWORK/tree/asus-ally-hid" "$ALLYWORK/hidasus"
+    # Stock sources for the exact kernel version (stable tree tag).
+    curl -fsSL -o "$ALLYWORK/tree/hid-ids.h" \
+        "https://raw.githubusercontent.com/gregkh/linux/v${KREL}/drivers/hid/hid-ids.h"
+    curl -fsSL -o "$ALLYWORK/hidasus/hid-asus.c" \
+        "https://raw.githubusercontent.com/gregkh/linux/v${KREL}/drivers/hid/hid-asus.c"
+    grep -qE "USB_DEVICE_ID_ASUSTEK_ROG_NKEY_ALLY[[:space:]]+0x1abe" "$ALLYWORK/tree/hid-ids.h" \
+        || { echo "ERROR: fetched hid-ids.h lacks the ROG Ally ID" >&2; exit 1; }
+    grep -q "QUIRK_ROG_ALLY_XPAD" "$ALLYWORK/hidasus/hid-asus.c" \
+        || { echo "ERROR: fetched hid-asus.c is not the expected source" >&2; exit 1; }
+    cp "$ALLYWORK/tree/hid-ids.h" "$ALLYWORK/hidasus/hid-ids.h"
+    # Ally driver: vendored sources (build layout mirrors
+    # drivers/hid: the driver dir sits next to hid-ids.h).
+    cp /tmp/asus-ally-hid-src/*.c /tmp/asus-ally-hid-src/*.h \
+       /tmp/asus-ally-hid-src/Makefile "$ALLYWORK/tree/asus-ally-hid/"
+    make -C "$KTREE" M="$ALLYWORK/tree/asus-ally-hid" CONFIG_ASUS_ALLY_HID=m modules
+    test -f "$ALLYWORK/tree/asus-ally-hid/asus-ally-hid.ko" \
+        || { echo "ERROR: asus-ally-hid.ko was not produced" >&2; exit 1; }
+    # Guarded hid-asus: apply Jones's guard, then build with the
+    # ally driver marked module-reachable so the guard compiles the
+    # Ally device IDs out of hid-asus's table.
+    (cd "$ALLYWORK/hidasus" && patch -p1 --no-backup-if-mismatch \
+        < /tmp/asus-ally-hid-src/hid-asus-ally-guard.patch)
+    grep -q "IS_REACHABLE(CONFIG_ASUS_ALLY_HID)" "$ALLYWORK/hidasus/hid-asus.c" \
+        || { echo "ERROR: ally guard missing after patch" >&2; exit 1; }
+    printf 'obj-m := hid-asus.o\n' > "$ALLYWORK/hidasus/Makefile"
+    make -C "$KTREE" M="$ALLYWORK/hidasus" KCFLAGS=-DCONFIG_ASUS_ALLY_HID_MODULE modules
+    test -f "$ALLYWORK/hidasus/hid-asus.ko" \
+        || { echo "ERROR: guarded hid-asus.ko was not produced" >&2; exit 1; }
+    # Install both modules, replacing the stock hid-asus, matching
+    # the module compression the shipped kernel uses.
+    MODDIR="/usr/lib/modules/${KVER}/kernel/drivers/hid"
+    STOCK="$(basename "$(ls "$MODDIR"/hid-asus.ko* | head -n1)")"
+    case "$STOCK" in
+        *.ko.xz) EXT=xz ;; *.ko.zst) EXT=zst ;; *.ko.gz) EXT=gz ;; *) EXT=none ;;
+    esac
+    install_ko() {
+        case "$EXT" in
+            xz)  xz -T0 -c "$1" > "$MODDIR/$2.xz" ;;
+            zst) zstd -q -f -c "$1" > "$MODDIR/$2.zst" ;;
+            gz)  gzip -c "$1" > "$MODDIR/$2.gz" ;;
+            *)   install -m 0644 "$1" "$MODDIR/$2" ;;
+        esac
+    }
+    install_ko "$ALLYWORK/tree/asus-ally-hid/asus-ally-hid.ko" asus-ally-hid.ko
+    rm -f "$MODDIR"/hid-asus.ko*
+    install_ko "$ALLYWORK/hidasus/hid-asus.ko" hid-asus.ko
+    depmod -a "$KVER"
+    # Fail-loud gates: the ally module exists, claims the pad, and
+    # carries the gamepad-mode marker; hid-asus no longer claims
+    # the pad; the ally module's dependencies are in the tree.
+    ALLYKO="$(ls "$MODDIR"/asus-ally-hid.ko* | head -n1)"
+    modinfo -F alias "$ALLYKO" | grep -q "00001ABE" \
+        || { echo "ERROR: asus-ally-hid does not claim the ROG Ally (0b05:1abe)" >&2; exit 1; }
+    if modinfo -F alias "$MODDIR"/hid-asus.ko* | grep -q "00001ABE"; then
+        echo "ERROR: hid-asus still claims the ROG Ally (guard not in effect)" >&2
+        exit 1
+    fi
+    case "$ALLYKO" in
+        *.xz) xz -dc "$ALLYKO" ;; *.zst) zstd -dc "$ALLYKO" ;;
+        *.gz) gzip -dc "$ALLYKO" ;; *) cat "$ALLYKO" ;;
+    esac | grep -a -q "ALLY_GAMEPAD_MODE_GAMEPAD" \
+        || { echo "ERROR: ally gamepad marker missing from asus-ally-hid" >&2; exit 1; }
+    find "/usr/lib/modules/${KVER}/kernel" -name 'ff-memless.ko*' | grep -q . \
+        || { echo "ERROR: ff-memless (asus-ally-hid dependency) missing" >&2; exit 1; }
+    find "/usr/lib/modules/${KVER}/kernel" -name 'led-class-multicolor.ko*' | grep -q . \
+        || { echo "ERROR: led-class-multicolor (asus-ally-hid dependency) missing" >&2; exit 1; }
+    echo "asus-ally-hid: installed for kernel ${KVER} (stock hid-asus compression: ${EXT})"
+    dnf remove -y patch
+    rm -rf "$ALLYWORK"
+fi
+
 # ── Toolchain out, same layer ─────────────────────────────────────
 # clean_requirements_on_remove=False is load-bearing: the runtime
 # libraries the -devel packages pulled in must stay, because the

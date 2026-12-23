@@ -126,7 +126,16 @@ fn noctalia_panel_toggle(panel: &str) {
 }
 
 fn toggle_osk() {
-    // wvkbd toggles visibility on SIGRTMIN (spec 6.7).
+    // wvkbd 0.19.4 (the shipped COPR build) has no SIGRTMIN toggle:
+    // SIGRTMIN kills it (verified on device Dec 22, 2026, exit
+    // status 163 in the unit journal). Its real interface is
+    // --hidden at start, SIGUSR2 to show, SIGUSR1 to hide, so the
+    // toggle is stateful here. Spec 6.7's SIGRTMIN note is an
+    // erratum against the pinned wvkbd.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static OSK_SHOWN: AtomicBool = AtomicBool::new(false);
+    let show = !OSK_SHOWN.load(Ordering::Relaxed);
+    let sig = if show { libc::SIGUSR2 } else { libc::SIGUSR1 };
     if let Ok(entries) = std::fs::read_dir("/proc") {
         for e in entries.flatten() {
             let name = e.file_name();
@@ -136,8 +145,9 @@ fn toggle_osk() {
             if let Ok(cmd) = std::fs::read_to_string(e.path().join("comm")) {
                 if cmd.trim().starts_with("wvkbd") {
                     unsafe {
-                        libc::kill(pid, libc::SIGRTMIN());
+                        libc::kill(pid, sig);
                     }
+                    OSK_SHOWN.store(show, Ordering::Relaxed);
                 }
             }
         }

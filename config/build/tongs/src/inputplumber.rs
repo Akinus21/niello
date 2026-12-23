@@ -15,6 +15,13 @@
 //! The DBus calls are made with busctl so the exact interface can be
 //! re-verified on device in M1/M3 without a recompile; the parsing
 //! and argument construction are pure and unit-tested here.
+//!
+//! Interface shape verified on device against InputPlumber 0.86.1
+//! (ROG Ally, Dec 22, 2026): the Manager has NO GetCompositeDevices
+//! method; composite devices are listed in the GamepadOrder property.
+//! The CompositeDevice has NO SetInterceptMode method; InterceptMode
+//! is a writable u32 property (NONE=0, PASS=1, ALL=2, GAMEPAD_ONLY=3).
+//! LoadProfilePath(s) exists as a method, as originally assumed.
 
 use std::process::Command;
 
@@ -48,6 +55,17 @@ impl InterceptMode {
             "ALL" => Some(Self::All),
             "GAMEPAD_ONLY" => Some(Self::GamepadOnly),
             _ => None,
+        }
+    }
+
+    /// Value of the CompositeDevice InterceptMode D-Bus property
+    /// (u32) in InputPlumber 0.86.1.
+    pub fn as_u32(&self) -> u32 {
+        match self {
+            InterceptMode::None => 0,
+            InterceptMode::Pass => 1,
+            InterceptMode::All => 2,
+            InterceptMode::GamepadOnly => 3,
         }
     }
 }
@@ -98,26 +116,30 @@ impl InputPlumber {
     }
 
     /// Object paths of all composite devices InputPlumber manages.
+    /// 0.86.1 exposes them as the Manager's GamepadOrder property;
+    /// there is no GetCompositeDevices method.
     pub fn composite_devices(&self) -> anyhow::Result<Vec<String>> {
         let reply = self.busctl(&[
-            "call",
+            "get-property",
             SERVICE,
             MANAGER_PATH,
             MANAGER_IFACE,
-            "GetCompositeDevices",
+            "GamepadOrder",
         ])?;
         Ok(parse_device_paths(&reply))
     }
 
+    /// InterceptMode is a writable u32 property on the
+    /// CompositeDevice in 0.86.1; there is no SetInterceptMode method.
     pub fn set_intercept_mode(&self, device_path: &str, mode: InterceptMode) -> anyhow::Result<()> {
         self.busctl(&[
-            "call",
+            "set-property",
             SERVICE,
             device_path,
             DEVICE_IFACE,
-            "SetInterceptMode",
-            "s",
-            mode.as_str(),
+            "InterceptMode",
+            "u",
+            &mode.as_u32().to_string(),
         ])?;
         Ok(())
     }
@@ -171,10 +193,19 @@ mod tests {
 
     #[test]
     fn parses_device_paths_from_busctl_reply() {
-        let reply = "ao 2 \"/org/shadowblip/InputPlumber/CompositeDevice0\" \"/org/shadowblip/InputPlumber/CompositeDevice1\"";
+        // Shape of `busctl get-property ... GamepadOrder` on 0.86.1.
+        let reply = "as 2 \"/org/shadowblip/InputPlumber/CompositeDevice0\" \"/org/shadowblip/InputPlumber/CompositeDevice1\"";
         let paths = parse_device_paths(reply);
         assert_eq!(paths.len(), 2);
         assert!(paths[0].ends_with("CompositeDevice0"));
+    }
+
+    #[test]
+    fn intercept_mode_property_values() {
+        assert_eq!(InterceptMode::None.as_u32(), 0);
+        assert_eq!(InterceptMode::Pass.as_u32(), 1);
+        assert_eq!(InterceptMode::All.as_u32(), 2);
+        assert_eq!(InterceptMode::GamepadOnly.as_u32(), 3);
     }
 
     #[test]

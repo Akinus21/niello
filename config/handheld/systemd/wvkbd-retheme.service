@@ -1,0 +1,6 @@
+[Unit]
+Description=Retheme wvkbd from the active Noctalia palette
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/niello-wvkbd-retheme

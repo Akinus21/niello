@@ -77,5 +77,14 @@ jobs:
             test -L /etc/systemd/user/timers.target.wants/niello-init.timer
             grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-shell.yaml
             grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-game.yaml
+            test -f "/etc/skel/.config/noctalia/palettes/Purple Haze.json"
+            grep -q "custom_palette = \"Purple Haze\"" /etc/skel/.config/noctalia/settings.toml
+            grep -q "group:g3" /etc/skel/.config/noctalia/settings.toml
+            grep -q "tordex/system-updater" /usr/share/niello/handheld-plugins.toml
+            grep -q "blackbartblues/keymap" /usr/share/niello/handheld-plugins.toml
+            test -x /usr/local/bin/niello-wvkbd-retheme
+            test -f /etc/systemd/user/wvkbd-retheme.service
+            test -f /etc/systemd/user/wvkbd-retheme.path
+            test -L /etc/systemd/user/default.target.wants/wvkbd-retheme.path
             echo "handheld image contents verified"
           '

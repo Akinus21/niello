@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch Noctalia palette for wvkbd retheme
+
+[Path]
+PathChanged=%h/.config/noctalia/colors.json
+Unit=wvkbd-retheme.service
+
+[Install]
+WantedBy=default.target

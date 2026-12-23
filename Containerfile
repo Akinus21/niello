@@ -1060,10 +1060,11 @@ COPY config/handheld/tongs-defaults.toml /usr/share/niello/handheld/tongs-defaul
 COPY config/noctalia-handheld/plugins.toml /usr/share/niello/handheld-plugins.toml
 COPY config/handheld/systemd/ /usr/share/niello/handheld/systemd/
 COPY config/handheld/niello-handheld-login.sh /usr/libexec/niello-handheld-login
+COPY config/handheld/niello-wvkbd-retheme /usr/local/bin/niello-wvkbd-retheme
 COPY config/handheld/power/sleep.conf /usr/share/niello/handheld/sleep.conf
 COPY config/handheld/power/logind.conf /usr/share/niello/handheld/logind.conf
 COPY config/handheld/udev/70-niello-handheld.rules /usr/share/niello/handheld/70-niello-handheld.rules
-RUN chmod +x /usr/libexec/niello-handheld-login
+RUN chmod +x /usr/libexec/niello-handheld-login /usr/local/bin/niello-wvkbd-retheme
 RUN if [ "$HANDHELD" = "true" ]; then \
         set -e; \
         echo "HANDHELD=true — installing handheld stack..."; \
@@ -1083,7 +1084,9 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         cp /usr/share/niello/handheld/systemd/tongs.service /etc/systemd/user/tongs.service; \
         cp /usr/share/niello/handheld/systemd/tongs-watchdog.service /etc/systemd/user/tongs-watchdog.service; \
         cp /usr/share/niello/handheld/systemd/wvkbd.service /etc/systemd/user/wvkbd.service; \
-        systemctl --global enable tongs.service tongs-watchdog.service wvkbd.service; \
+        cp /usr/share/niello/handheld/systemd/wvkbd-retheme.service /etc/systemd/user/wvkbd-retheme.service; \
+        cp /usr/share/niello/handheld/systemd/wvkbd-retheme.path /etc/systemd/user/wvkbd-retheme.path; \
+        systemctl --global enable tongs.service tongs-watchdog.service wvkbd.service wvkbd-retheme.path; \
         cp /usr/share/niello/handheld/systemd/niello-handheld-login.service /etc/systemd/system/niello-handheld-login.service; \
         systemctl enable niello-handheld-login.service; \
         mkdir -p /etc/systemd/sleep.conf.d /etc/systemd/logind.conf.d; \
@@ -1114,6 +1117,12 @@ RUN if [ "$HANDHELD" = "true" ]; then \
 # 'dnf5-command(copr)' first, the enable and install are separate
 # statements (so set -e bites), and the test -x gates fail the
 # build if any of the three handheld binaries is absent.
+# wvkbd follows the Noctalia theme via niello-wvkbd-retheme: the
+# script reads the active palette out of colors.json and rewrites
+# wvkbd's ExecStart drop-in with the palette colors; the
+# wvkbd-retheme.path user unit reruns it on every palette change.
+# Both were verified live on the Ally (Dec 22, 2026) before being
+# baked in here.
 
 # Corten is installed at first login via niello-init (brew_ensure "corten"),
 # not baked into the image — Homebrew categorically refuses to run as root,

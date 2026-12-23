@@ -1,0 +1,34 @@
+#!/bin/sh
+# Regenerate the wvkbd theme drop-in from Noctalia's active palette.
+# Runs whenever colors.json changes (wvkbd-retheme.path). Shipped
+# as /usr/local/bin/niello-wvkbd-retheme on the Handheld variant;
+# verified on device Dec 22, 2026 (Purple Haze: bg 0b070d from
+# mSurface, press a8e000 from mPrimary).
+COLORS="$HOME/.config/noctalia/colors.json"
+DROPIN="$HOME/.config/systemd/user/wvkbd.service.d/10-theme.conf"
+BIN=$(command -v wvkbd-mobintl || echo /usr/bin/wvkbd-mobintl)
+[ -f "$COLORS" ] || exit 0
+eval "$(python3 - "$COLORS" <<'PYEOF'
+import json, sys
+c = json.load(open(sys.argv[1]))
+def g(k, d):
+    v = c.get(k, d).lstrip('#')
+    return v
+print(f"BG={g('mSurface','0b070d')}")
+print(f"FG={g('mSurfaceVariant','241330')}")
+print(f"FGSP={g('mSecondary','8a4fb0')}")
+print(f"PRESS={g('mPrimary','a8e000')}")
+print(f"PRESSP={g('mTertiary','aa7ad0')}")
+print(f"TEXT={g('mOnSurface','ad9bbb')}")
+print(f"TEXTSP={g('mOnSecondary','f0ecff')}")
+PYEOF
+)"
+mkdir -p "$(dirname "$DROPIN")"
+rm -f "$HOME/.config/systemd/user/wvkbd.service.d/override.conf"
+{
+  echo "[Service]"
+  echo "ExecStart="
+  echo "ExecStart=$BIN --hidden --bg $BG --fg $FG --fg-sp $FGSP --press $PRESS --press-sp $PRESSP --text $TEXT --text-sp $TEXTSP"
+} > "$DROPIN"
+systemctl --user daemon-reload
+systemctl --user restart wvkbd.service

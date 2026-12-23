@@ -4,8 +4,15 @@
 # titles) or the game itself sees exactly the physical pad.
 # Intercept mode in game mode is PASS, set by Tongs: only the
 # Guide-class button is intercepted, and it is the reclaim.
+#
+# Schema verified against InputPlumber 0.86.1 on device (Dec 22,
+# 2026): `kind: DeviceProfile` is required and the target id is the
+# bare "xbox-series" (the old "gamepad:xbox-series" form and the
+# missing kind made the daemon reject the file outright).
 version: 1
+kind: DeviceProfile
 name: niello-game
-source_devices: []
+description: Niello Handheld game passthrough (pad to virtual Xbox pad)
 target_devices:
-  - gamepad:xbox-series
+  - xbox-series
+mapping: []

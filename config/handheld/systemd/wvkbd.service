@@ -4,13 +4,13 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-# wvkbd starts visible and toggles visibility on SIGRTMIN (35 on
-# x86_64). The wrapper sends one toggle as soon as the process
-# exists so the keyboard starts withdrawn; Tongs sends SIGRTMIN to
-# summon and dismiss it (spec 6.7). The signal is handled by
-# wvkbd's own main loop, so the toggle lands even if the surface
-# is still coming up.
-ExecStart=/bin/sh -c 'wvkbd-mobintl & pid=$!; kill -35 $pid 2>/dev/null || true; wait $pid'
+# wvkbd 0.19.4 (the pinned COPR build) starts hidden with --hidden
+# and is shown/hidden with SIGUSR2/SIGUSR1, which is what Tongs
+# sends. The original unit toggled with SIGRTMIN on the assumption
+# wvkbd handled it; 0.19.4 dies on SIGRTMIN (verified on device
+# Dec 22, 2026: exit status 163, crash loop). Spec 6.7's SIGRTMIN
+# note is an erratum against the pinned wvkbd.
+ExecStart=/usr/bin/wvkbd-mobintl --hidden
 Restart=on-failure
 RestartSec=2
 

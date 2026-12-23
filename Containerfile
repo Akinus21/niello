@@ -904,6 +904,32 @@ COPY config/systemd/user/apprentice.service /etc/skel/.config/systemd/user/appre
 COPY config/cac/cac-setup /etc/skel/.local/bin/cac-setup
 RUN chmod +x /etc/skel/.local/bin/cac-setup
 
+# ── Session units in the image, not only in skel ─────────────────
+# The three units above also ship as image units in
+# /usr/lib/systemd/user, globally enabled. Skel alone is not enough:
+# a home that Niello's skel never seeded (a bootc switch from another
+# OS, a restored home, a user created without skel) has no
+# niello-init.service and no noctalia.service at all, so first-run
+# provisioning never fires and the shell never starts — exactly the
+# Ally's first boot on nightly-handheld (Dec 22, 2026, Bazzite
+# carryover home). Tongs/wvkbd already ship as image units in
+# /etc/systemd/user and worked on that same unseeded home. A copy in
+# ~/.config/systemd/user still overrides these, so the skel copies
+# above stay. niello-init.service's ordering contract
+# (After=graphical-session.target, see the unit file) is untouched;
+# the [Install] sections drive the enablement, same targets as the
+# skel symlinks.
+COPY config/systemd/niello-init.service /usr/lib/systemd/user/niello-init.service
+COPY config/systemd/user/niello-init.timer /usr/lib/systemd/user/niello-init.timer
+COPY config/systemd/user/noctalia.service /usr/lib/systemd/user/noctalia.service
+RUN systemctl --global enable niello-init.service niello-init.timer noctalia.service && \
+    test -f /usr/lib/systemd/user/niello-init.service && \
+    test -f /usr/lib/systemd/user/niello-init.timer && \
+    test -f /usr/lib/systemd/user/noctalia.service && \
+    test -L /etc/systemd/user/graphical-session.target.wants/niello-init.service && \
+    test -L /etc/systemd/user/graphical-session.target.wants/noctalia.service && \
+    test -L /etc/systemd/user/timers.target.wants/niello-init.timer
+
 # niello-init-boot.service deliberately removed — it ran niello-init as
 # root, before display-manager.service (before any graphical session or
 # XDG_RUNTIME_DIR setup), via fragile nested bash -c string interpolation,
@@ -1045,8 +1071,12 @@ RUN if [ "$HANDHELD" = "true" ]; then \
             echo "ERROR: HANDHELD=true requires GAMING=true" >&2; exit 1; \
         fi; \
         test -x /usr/bin/tongs || { echo "ERROR: Tongs missing (build-native HANDHELD gate failed)" >&2; exit 1; }; \
-        dnf install -y inputplumber-0.86.1 powerstation brightnessctl; \
-        dnf copr enable -y charlieqle/wvkbd && dnf install -y wvkbd-mobintl; \
+        dnf install -y inputplumber-0.86.1 powerstation brightnessctl 'dnf5-command(copr)'; \
+        dnf copr enable -y charlieqle/wvkbd; \
+        dnf install -y wvkbd-mobintl; \
+        test -x /usr/bin/wvkbd-mobintl || { echo "ERROR: wvkbd-mobintl missing after COPR install" >&2; exit 1; }; \
+        test -x /usr/bin/inputplumber || { echo "ERROR: inputplumber missing after install" >&2; exit 1; }; \
+        test -x /usr/bin/powerstation || { echo "ERROR: powerstation missing after install" >&2; exit 1; }; \
         systemctl enable inputplumber.service powerstation.service; \
         mkdir -p /usr/share/inputplumber/profiles; \
         cp /usr/share/niello/handheld/inputplumber-profiles/*.yaml /usr/share/inputplumber/profiles/; \
@@ -1074,6 +1104,16 @@ RUN if [ "$HANDHELD" = "true" ]; then \
 # 0.10.3); HHD is the documented fallback if the on-device M2
 # checklist fails PowerStation. wvkbd has no Fedora package; the
 # charlieqle/wvkbd COPR carries the Fedora 44 build of 0.19.4.
+# wvkbd postmortem (Dec 22, 2026): nightly-handheld run 51173642831
+# shipped without wvkbd-mobintl while reporting success. Its log
+# shows dnf5 rejecting the step outright — Unknown argument "copr"
+# — because the dnf5 plugins package was never installed, and the
+# failure was invisible because the old line chained the enable and
+# the install with &&, and a non-final command in an && list is
+# exempt from set -e. The install line above now pulls
+# 'dnf5-command(copr)' first, the enable and install are separate
+# statements (so set -e bites), and the test -x gates fail the
+# build if any of the three handheld binaries is absent.
 
 # Corten is installed at first login via niello-init (brew_ensure "corten"),
 # not baked into the image — Homebrew categorically refuses to run as root,

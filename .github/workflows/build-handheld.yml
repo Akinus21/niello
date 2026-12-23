@@ -52,3 +52,30 @@ jobs:
             NIELLO_REVISION=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Post-build content assertion (Dec 22, 2026): run 51173642831
+      # shipped a "successful" image with no wvkbd-mobintl in it, and
+      # the first device boot had no niello-init/noctalia units on an
+      # unseeded home. Assert the pushed image actually contains the
+      # handheld-critical binaries, the image-level session units and
+      # their enablement, and a parseable shell profile, so neither
+      # failure can ship silently again.
+      - name: Verify handheld image contents
+        run: |
+          image="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.IMAGE_NAME }}:nightly-handheld-${{ github.sha }}"
+          docker run --rm --entrypoint /bin/bash "$image" -c '
+            set -e
+            test -x /usr/bin/wvkbd-mobintl
+            test -x /usr/bin/inputplumber
+            test -x /usr/bin/powerstation
+            test -x /usr/bin/tongs
+            test -f /usr/lib/systemd/user/niello-init.service
+            test -f /usr/lib/systemd/user/niello-init.timer
+            test -f /usr/lib/systemd/user/noctalia.service
+            test -L /etc/systemd/user/graphical-session.target.wants/niello-init.service
+            test -L /etc/systemd/user/graphical-session.target.wants/noctalia.service
+            test -L /etc/systemd/user/timers.target.wants/niello-init.timer
+            grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-shell.yaml
+            grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-game.yaml
+            echo "handheld image contents verified"
+          '

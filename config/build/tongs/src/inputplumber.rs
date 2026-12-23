@@ -85,6 +85,69 @@ pub fn parse_device_paths(busctl_output: &str) -> Vec<String> {
     out
 }
 
+/// Parse a busctl get-property reply for a u32 property
+/// (shape: `u 2`).
+pub fn parse_intercept_reply(reply: &str) -> Option<u32> {
+    let mut parts = reply.split_whitespace();
+    if parts.next()? != "u" {
+        return None;
+    }
+    parts.next()?.parse().ok()
+}
+
+/// Parse a busctl get-property reply for a string property
+/// (shape: `s "niello-shell"`).
+pub fn parse_profile_reply(reply: &str) -> Option<String> {
+    let rest = reply.trim().strip_prefix("s ")?;
+    Some(rest.trim().trim_matches('"').to_string())
+}
+
+/// Has a device drifted from the desired intercept mode + profile?
+/// Unknown state (a property that could not be read) counts as
+/// drift: re-applying is idempotent, and a device that just appeared
+/// starts at InputPlumber's defaults (NONE + "Default"), which is
+/// exactly the dead-pad state this guards against.
+///
+/// One exception: in GAME mode the desired intercept is PASS, and
+/// InputPlumber itself moves PASS -> ALL when the Guide-class
+/// button fires (the reclaim). ALL under a PASS desire is that
+/// transition in progress, not drift; forcing PASS back would yank
+/// the pad out from under the shell surface the reclaim is opening.
+/// The state machine's next apply resolves the mode properly.
+pub fn is_drift(
+    cur_intercept: Option<u32>,
+    cur_profile: Option<&str>,
+    want: InterceptMode,
+    want_profile_name: &str,
+) -> bool {
+    if cur_profile != Some(want_profile_name) {
+        return true;
+    }
+    match cur_intercept {
+        None => true,
+        Some(cur) => {
+            cur != want.as_u32()
+                && !(want == InterceptMode::Pass && cur == InterceptMode::All.as_u32())
+        }
+    }
+}
+
+/// Outcome of one device reconcile, for the daemon's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReconcileOutcome {
+    /// Device already matched the desired state; nothing was done.
+    AlreadyOk,
+    /// Desired state was applied; carries before/after read-backs
+    /// and whether the read-back matches the desire.
+    Applied {
+        before_intercept: Option<u32>,
+        before_profile: Option<String>,
+        after_intercept: Option<u32>,
+        after_profile: Option<String>,
+        verified: bool,
+    },
+}
+
 pub struct InputPlumber {
     pub dry_run: bool,
 }
@@ -127,6 +190,86 @@ impl InputPlumber {
             "GamepadOrder",
         ])?;
         Ok(parse_device_paths(&reply))
+    }
+
+    /// Current InterceptMode of one composite device (None when the
+    /// property cannot be read, e.g. the device vanished mid-poll).
+    pub fn get_intercept_mode(&self, device_path: &str) -> Option<u32> {
+        let reply = self
+            .busctl(&[
+                "get-property",
+                SERVICE,
+                device_path,
+                DEVICE_IFACE,
+                "InterceptMode",
+            ])
+            .ok()?;
+        parse_intercept_reply(&reply)
+    }
+
+    /// Current profile NAME of one composite device (the property
+    /// returns the profile's name, e.g. "niello-shell", not a path).
+    pub fn get_profile_name(&self, device_path: &str) -> Option<String> {
+        let reply = self
+            .busctl(&[
+                "get-property",
+                SERVICE,
+                device_path,
+                DEVICE_IFACE,
+                "ProfileName",
+            ])
+            .ok()?;
+        parse_profile_reply(&reply)
+    }
+
+    /// Load a profile and set the intercept mode on ONE device.
+    pub fn apply_to_device(
+        &self,
+        device_path: &str,
+        intercept: InterceptMode,
+        profile_path: &str,
+    ) -> anyhow::Result<()> {
+        self.load_profile(device_path, profile_path)?;
+        self.set_intercept_mode(device_path, intercept)?;
+        Ok(())
+    }
+
+    /// Reconcile ONE device against the desired state: read its
+    /// current intercept mode and profile, and only when they have
+    /// drifted (or cannot be read) apply the desired profile +
+    /// intercept and read the result back. Returns what was found
+    /// and done so the caller can log it; the daemon's reconciler is
+    /// the caller, and its log is the record that was missing when
+    /// this failure hid for a day.
+    pub fn reconcile_device(
+        &self,
+        device_path: &str,
+        want: InterceptMode,
+        want_profile_path: &str,
+        want_profile_name: &str,
+    ) -> anyhow::Result<ReconcileOutcome> {
+        let cur_intercept = self.get_intercept_mode(device_path);
+        let cur_profile = self.get_profile_name(device_path);
+        if !is_drift(
+            cur_intercept,
+            cur_profile.as_deref(),
+            want,
+            want_profile_name,
+        ) {
+            return Ok(ReconcileOutcome::AlreadyOk);
+        }
+        self.apply_to_device(device_path, want, want_profile_path)?;
+        let after_intercept = self.get_intercept_mode(device_path);
+        let after_profile = self.get_profile_name(device_path);
+        let verified = after_intercept == Some(want.as_u32())
+            && after_profile.as_deref() == Some(want_profile_name);
+        Ok(ReconcileOutcome::Applied {
+            before_intercept: cur_intercept,
+            before_profile: cur_profile,
+            after_intercept,
+            after_profile,
+            verified,
+        })
     }
 
     /// InterceptMode is a writable u32 property on the
@@ -214,5 +357,82 @@ mod tests {
         // In dry-run the device list call returns an empty reply, so
         // zero devices are configured and nothing is executed.
         assert_eq!(ip.apply_mode(InterceptMode::All, "/tmp/p.yaml").unwrap(), 0);
+    }
+
+    #[test]
+    fn parses_intercept_and_profile_replies() {
+        assert_eq!(parse_intercept_reply("u 2"), Some(2));
+        assert_eq!(parse_intercept_reply("u 0"), Some(0));
+        assert_eq!(parse_intercept_reply("s \"x\""), None);
+        assert_eq!(parse_intercept_reply(""), None);
+        assert_eq!(
+            parse_profile_reply("s \"niello-shell\""),
+            Some("niello-shell".to_string())
+        );
+        assert_eq!(parse_profile_reply("u 2"), None);
+        assert_eq!(parse_profile_reply(""), None);
+    }
+
+    #[test]
+    fn drift_when_state_unknown_or_mismatched() {
+        // Unknown state counts as drift (a fresh device sits at
+        // InputPlumber defaults: NONE + "Default").
+        assert!(is_drift(None, None, InterceptMode::All, "niello-shell"));
+        assert!(is_drift(
+            Some(0),
+            Some("Default"),
+            InterceptMode::All,
+            "niello-shell"
+        ));
+        // Intercept matches but profile does not.
+        assert!(is_drift(
+            Some(2),
+            Some("Default"),
+            InterceptMode::All,
+            "niello-shell"
+        ));
+        // Profile matches but intercept does not.
+        assert!(is_drift(
+            Some(0),
+            Some("niello-shell"),
+            InterceptMode::All,
+            "niello-shell"
+        ));
+    }
+
+    #[test]
+    fn no_drift_when_state_matches() {
+        assert!(!is_drift(
+            Some(2),
+            Some("niello-shell"),
+            InterceptMode::All,
+            "niello-shell"
+        ));
+        assert!(!is_drift(
+            Some(1),
+            Some("niello-game"),
+            InterceptMode::Pass,
+            "niello-game"
+        ));
+    }
+
+    #[test]
+    fn pass_desire_tolerates_reclaim_all() {
+        // InputPlumber moves PASS -> ALL itself on the Guide-class
+        // button; that is the reclaim transition, not drift.
+        assert!(!is_drift(
+            Some(2),
+            Some("niello-game"),
+            InterceptMode::Pass,
+            "niello-game"
+        ));
+        // But NONE under a PASS desire is a device that lost its
+        // intercept entirely: drift.
+        assert!(is_drift(
+            Some(0),
+            Some("niello-game"),
+            InterceptMode::Pass,
+            "niello-game"
+        ));
     }
 }

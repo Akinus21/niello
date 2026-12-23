@@ -18,7 +18,7 @@ use tongs::classify::{classify_with_context, Class, WindowInfo};
 use tongs::hardware::{
     detect_current, HardwareBackend, PowerStationBackend, TdpProfile,
 };
-use tongs::inputplumber::{InputPlumber, InterceptMode};
+use tongs::inputplumber::{InputPlumber, InterceptMode, ReconcileOutcome};
 use tongs::launch::GamescopePreset;
 use tongs::mode::{Action, Event, Mode, StateMachine};
 use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace};
@@ -263,8 +263,22 @@ impl DaemonCore {
                     } else {
                         profile_path("niello-shell")
                     };
-                    if let Err(e) = self.ip.apply_mode(mode, &profile) {
-                        eprintln!("tongs: inputplumber apply_mode failed: {e}");
+                    match self.ip.apply_mode(mode, &profile) {
+                        Ok(0) => {
+                            eprintln!(
+                                "tongs: apply {s}: no composite devices yet; \
+                                 the reconciler will apply it when one appears"
+                            );
+                        }
+                        Ok(n) => {
+                            eprintln!(
+                                "tongs: applied intercept {s} + profile {profile} \
+                                 to {n} composite device(s)"
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("tongs: inputplumber apply_mode failed: {e}");
+                        }
                     }
                 }
                 Action::SetProfile(_) => {
@@ -386,6 +400,238 @@ impl DaemonCore {
                 Err(e) => {
                     eprintln!("tongs: niri stream error: {e}");
                     break;
+                }
+            }
+        }
+    }
+}
+
+// ── InputPlumber device reconciler ───────────────────────────────
+//
+// The failure this exists for (found Dec 23, 2026): the daemon's
+// startup apply ran before InputPlumber had created a composite
+// device, apply_mode silently configured zero devices, and nothing
+// ever retried — the pad sat at InputPlumber's defaults (intercept
+// NONE, profile "Default") while every service reported healthy.
+// The reconciler owns the invariant "every composite device matches
+// the current mode's profile + intercept":
+//   - it waits for a composite device to exist instead of assuming
+//     one does at startup,
+//   - a D-Bus signal watcher (below) wakes it the moment
+//     InputPlumber reports a property change or restarts, so a
+//     recreated device (which starts at defaults) is re-applied
+//     immediately rather than at the next focus change,
+//   - a slow periodic pass backstops the signals,
+//   - and every apply it performs is logged with before/after
+//     read-backs. Silence is what hid the original failure.
+
+/// Desired InputPlumber state for a mode: (intercept, profile name).
+fn desired_for_mode(mode: Mode) -> (InterceptMode, &'static str) {
+    match mode {
+        Mode::Shell => (InterceptMode::All, "niello-shell"),
+        Mode::Game => (InterceptMode::Pass, "niello-game"),
+    }
+}
+
+/// Generation counter + condvar the D-Bus watcher bumps to wake
+/// the reconciler early.
+struct ReconSignal {
+    gen: Mutex<u64>,
+    cvar: std::sync::Condvar,
+}
+
+impl ReconSignal {
+    fn new() -> Self {
+        ReconSignal {
+            gen: Mutex::new(0),
+            cvar: std::sync::Condvar::new(),
+        }
+    }
+
+    fn bump(&self) {
+        if let Ok(mut g) = self.gen.lock() {
+            *g += 1;
+        }
+        self.cvar.notify_all();
+    }
+
+    /// Block until the generation moves past `last` or `timeout`
+    /// elapses; returns the current generation.
+    fn wait_next(&self, last: u64, timeout: Duration) -> u64 {
+        let guard = match self.gen.lock() {
+            Ok(g) => g,
+            Err(_) => return last,
+        };
+        if *guard != last {
+            return *guard;
+        }
+        match self.cvar.wait_timeout(guard, timeout) {
+            Ok((g, _)) => *g,
+            Err(_) => last,
+        }
+    }
+}
+
+fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
+    let ip = InputPlumber::new();
+    let mut gen = 0u64;
+    // Log a status line only when it changes; applies always log.
+    let mut last_status = "";
+    loop {
+        let mode = shared
+            .lock()
+            .map(|s| s.mode)
+            .unwrap_or(Mode::Shell);
+        let (want, profile_name) = desired_for_mode(mode);
+        let profile = profile_path(profile_name);
+        match ip.composite_devices() {
+            Err(e) => {
+                if last_status != "unreachable" {
+                    eprintln!(
+                        "tongs: reconcile: cannot list composite devices \
+                         (InputPlumber not up yet?): {e}"
+                    );
+                    last_status = "unreachable";
+                }
+            }
+            Ok(devices) if devices.is_empty() => {
+                if last_status != "waiting" {
+                    eprintln!(
+                        "tongs: reconcile: no composite device yet; will apply \
+                         {profile_name} + {} when one appears",
+                        want.as_str()
+                    );
+                    last_status = "waiting";
+                }
+            }
+            Ok(devices) => {
+                if last_status != "present" {
+                    eprintln!(
+                        "tongs: reconcile: composite device(s) present: {}",
+                        devices.join(", ")
+                    );
+                    last_status = "present";
+                }
+                for d in &devices {
+                    match ip.reconcile_device(d, want, &profile, profile_name) {
+                        Ok(ReconcileOutcome::AlreadyOk) => {}
+                        Ok(ReconcileOutcome::Applied {
+                            before_intercept,
+                            before_profile,
+                            after_intercept,
+                            after_profile,
+                            verified,
+                        }) => {
+                            eprintln!(
+                                "tongs: reconcile: {d}: applied {profile_name} + \
+                                 intercept {} (was intercept {before_intercept:?} \
+                                 profile {before_profile:?}); read-back intercept \
+                                 {after_intercept:?} profile {after_profile:?} \
+                                 verified={verified}",
+                                want.as_str()
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("tongs: reconcile: {d}: apply failed: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        gen = signal.wait_next(gen, Duration::from_secs(2));
+    }
+}
+
+/// Wake the reconciler when InputPlumber changes anything: a
+/// PropertiesChanged anywhere under its namespace (the Manager's
+/// GamepadOrder changes when devices appear or vanish; a device's
+/// own properties change when it is recreated or reset) or the
+/// service changing owner (InputPlumber restarted). The periodic
+/// pass in the reconcile loop backstops any missed signal.
+async fn watch_inputplumber_device_events(signal: Arc<ReconSignal>) {
+    use futures_lite::StreamExt as _;
+    let conn = match zbus::Connection::system().await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tongs: device events: cannot connect to system bus: {e}");
+            return;
+        }
+    };
+    let props_rule = match zbus::MatchRule::builder()
+        .sender(tongs::inputplumber::SERVICE)
+        .and_then(|b| b.interface("org.freedesktop.DBus.Properties"))
+        .and_then(|b| b.member("PropertiesChanged"))
+    {
+        Ok(b) => b.build(),
+        Err(e) => {
+            eprintln!("tongs: device events: bad match rule: {e}");
+            return;
+        }
+    };
+    let owner_rule = match zbus::MatchRule::builder()
+        .sender("org.freedesktop.DBus")
+        .and_then(|b| b.interface("org.freedesktop.DBus"))
+        .and_then(|b| b.member("NameOwnerChanged"))
+    {
+        Ok(b) => b.build(),
+        Err(e) => {
+            eprintln!("tongs: device events: bad match rule: {e}");
+            return;
+        }
+    };
+    let mut props = match zbus::MessageStream::for_match_rule(props_rule, &conn, Some(64)).await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tongs: device events: cannot subscribe (properties): {e}");
+            return;
+        }
+    };
+    let mut owners = match zbus::MessageStream::for_match_rule(owner_rule, &conn, Some(64)).await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tongs: device events: cannot subscribe (owner): {e}");
+            return;
+        }
+    };
+    loop {
+        tokio::select! {
+            msg = props.next() => {
+                match msg {
+                    Some(Ok(m)) => {
+                        let path = m
+                            .header()
+                            .path()
+                            .map(|p| p.as_str().to_string());
+                        if path
+                            .as_deref()
+                            .is_some_and(|p| p.starts_with("/org/shadowblip/InputPlumber"))
+                        {
+                            signal.bump();
+                        }
+                    }
+                    Some(Err(_)) => {}
+                    None => break,
+                }
+            }
+            msg = owners.next() => {
+                match msg {
+                    Some(Ok(m)) => {
+                        if let Ok((name, _, _)) =
+                            m.body().deserialize::<(String, String, String)>()
+                        {
+                            if name == tongs::inputplumber::SERVICE {
+                                eprintln!(
+                                    "tongs: device events: InputPlumber changed owner; \
+                                     reconciling"
+                                );
+                                signal.bump();
+                            }
+                        }
+                    }
+                    Some(Err(_)) => {}
+                    None => break,
                 }
             }
         }
@@ -540,6 +786,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         tdp_profile_name: "performance".to_string(),
     }));
     let core_shared = shared.clone();
+    let recon_shared = shared.clone();
     std::thread::spawn(move || {
         let mut core = DaemonCore {
             sm: StateMachine::new(),
@@ -563,6 +810,16 @@ async fn run_daemon() -> anyhow::Result<()> {
         .build()
         .await?;
     tokio::spawn(watch_inputplumber_ui_events());
+    // The reconciler keeps every composite device on the current
+    // mode's profile + intercept, retrying until a device exists
+    // and re-applying when one is (re)created; the signal watcher
+    // wakes it immediately on InputPlumber changes.
+    let recon_signal = Arc::new(ReconSignal::new());
+    {
+        let recon_sig = recon_signal.clone();
+        std::thread::spawn(move || reconcile_loop(recon_shared, recon_sig));
+    }
+    tokio::spawn(watch_inputplumber_device_events(recon_signal));
     std::future::pending::<()>().await;
     Ok(())
 }
@@ -863,5 +1120,17 @@ mod tests {
         assert_eq!(ui_event_action("ui_osk", 1.0), Some(UiAction::ToggleOsk));
         assert_eq!(ui_event_action("ui_screenshot", 1.0), None);
         assert_eq!(ui_event_action("", 1.0), None);
+    }
+
+    #[test]
+    fn desired_state_follows_mode() {
+        assert_eq!(
+            desired_for_mode(Mode::Shell),
+            (InterceptMode::All, "niello-shell")
+        );
+        assert_eq!(
+            desired_for_mode(Mode::Game),
+            (InterceptMode::Pass, "niello-game")
+        );
     }
 }

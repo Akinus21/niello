@@ -248,7 +248,7 @@ if [ "${HANDHELD:-false}" = "true" ]; then
     case "$ALLYKO" in
         *.xz) xz -dc "$ALLYKO" ;; *.zst) zstd -dc "$ALLYKO" ;;
         *.gz) gzip -dc "$ALLYKO" ;; *) cat "$ALLYKO" ;;
-    esac | grep -a -q "ALLY_GAMEPAD_MODE_GAMEPAD" \
+    esac | grep -a -q "gamepad_modes_available" \
         || { echo "ERROR: ally gamepad marker missing from asus-ally-hid" >&2; exit 1; }
     find "/usr/lib/modules/${KVER}/kernel" -name 'ff-memless.ko*' | grep -q . \
         || { echo "ERROR: ff-memless (asus-ally-hid dependency) missing" >&2; exit 1; }

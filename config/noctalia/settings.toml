@@ -19,6 +19,23 @@ shell_mode     = "dark"
 source         = "custom"
 custom_palette = "Purple Haze"
 
+# ── Wallpaper ────────────────────────────────────────────────
+# niello-wallpaper.png ships in this same directory (wallpapers/)
+# and seeds into the home correctly, but without this section
+# Noctalia ignores it and uses its stock asset — the file being
+# present is not the setting being made (Ally, Dec 22, 2026;
+# fixed on device with `noctalia msg wallpaper-set`, which
+# persisted exactly this). The path uses the ~ form, the same
+# convention as wallpaper.toml's directory, so the seed works
+# for any user on any variant.
+
+[wallpaper]
+fill_mode             = "center"
+transition_on_startup = true
+
+[wallpaper.default]
+path = "~/.config/noctalia/wallpapers/niello-wallpaper.png"
+
 # ── Bar ──────────────────────────────────────────────────────
 # The identical top bar on every Niello version (Gabriel's call,
 # Dec 22, 2026; the desktop's bar is the reference and this is its

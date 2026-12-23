@@ -69,6 +69,8 @@ jobs:
             test -x /usr/bin/inputplumber
             test -x /usr/bin/powerstation
             test -x /usr/bin/tongs
+            ls /usr/lib/modules/*/kernel/drivers/input/joystick/xpad.ko* > /dev/null
+            ls /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko* > /dev/null
             test -f /usr/lib/systemd/user/niello-init.service
             test -f /usr/lib/systemd/user/niello-init.timer
             test -f /usr/lib/systemd/user/noctalia.service
@@ -78,7 +80,12 @@ jobs:
             grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-shell.yaml
             grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-game.yaml
             test -f "/etc/skel/.config/noctalia/palettes/Purple Haze.json"
+            test -f /etc/skel/.config/noctalia/wallpapers/niello-wallpaper.png
+            grep -q "^\[theme\]" /etc/skel/.config/noctalia/settings.toml
             grep -q "custom_palette = \"Purple Haze\"" /etc/skel/.config/noctalia/settings.toml
+            grep -q "^\[wallpaper\]" /etc/skel/.config/noctalia/settings.toml
+            grep -q "niello-wallpaper.png" /etc/skel/.config/noctalia/settings.toml
+            grep -q "^\[bar\]" /etc/skel/.config/noctalia/settings.toml
             grep -q "group:g3" /etc/skel/.config/noctalia/settings.toml
             grep -q "tordex/system-updater" /usr/share/niello/handheld-plugins.toml
             grep -q "blackbartblues/keymap" /usr/share/niello/handheld-plugins.toml

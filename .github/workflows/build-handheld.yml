@@ -80,7 +80,7 @@ jobs:
             grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-shell.yaml
             grep -q "kind: DeviceProfile" /usr/share/inputplumber/profiles/niello-game.yaml
             test -f "/etc/skel/.config/noctalia/palettes/Purple Haze.json"
-            test -f /etc/skel/.config/noctalia/wallpapers/niello-wallpaper.png
+            test -f /etc/skel/.config/noctalia/niello-wallpaper.png
             grep -q "^\[theme\]" /etc/skel/.config/noctalia/settings.toml
             grep -q "custom_palette = \"Purple Haze\"" /etc/skel/.config/noctalia/settings.toml
             grep -q "^\[wallpaper\]" /etc/skel/.config/noctalia/settings.toml

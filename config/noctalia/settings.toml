@@ -20,14 +20,15 @@ source         = "custom"
 custom_palette = "Purple Haze"
 
 # ── Wallpaper ────────────────────────────────────────────────
-# niello-wallpaper.png ships in this same directory (wallpapers/)
-# and seeds into the home correctly, but without this section
-# Noctalia ignores it and uses its stock asset — the file being
-# present is not the setting being made (Ally, Dec 22, 2026;
-# fixed on device with `noctalia msg wallpaper-set`, which
-# persisted exactly this). The path uses the ~ form, the same
-# convention as wallpaper.toml's directory, so the seed works
-# for any user on any variant.
+# niello-wallpaper.png ships flat in this directory and
+# niello-init installs it into ~/.config/noctalia/wallpapers/,
+# but without this section Noctalia ignores it and uses its
+# stock asset — the file being present is not the setting being
+# made (Ally, Dec 22, 2026; fixed on device with
+# `noctalia msg wallpaper-set`, which persisted exactly this).
+# The path uses the ~ form, the same convention as
+# wallpaper.toml's directory, so the seed works for any user
+# on any variant.
 
 [wallpaper]
 fill_mode             = "center"

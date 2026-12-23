@@ -354,6 +354,12 @@ main() {
             || warn "niello-keyring.service: enable failed"
     fi
 sync_skel ".config/systemd/user/noctalia.service"
+# The shared default settings fragment (theme + bar + widgets, one
+# source for every variant). Noctalia's live choices live in its
+# state file and win over this; the sync exists so homes skel never
+# seeded (e.g. a bootc switch from another OS) still get the
+# Purple Haze default and the standard bar.
+sync_skel ".config/noctalia/settings.toml"
 sync_skel ".config/systemd/user/flux-tray.service"
 sync_skel ".config/environment.d/90-linuxbrew.conf"
 systemctl --user daemon-reload 2>/dev/null || true
@@ -1049,6 +1055,26 @@ IRONEOF
         fi
     else
         warn "Noctalia: ${ACTIVE_THEME} source not in skel"
+    fi
+
+    # The current Noctalia build reads custom palettes from the
+    # flat palettes/<Name>.json, NOT from colorschemes/<Name>/ —
+    # a home with only the colorschemes copy silently falls back
+    # to the builtin scheme (Ally first boot, Dec 22, 2026). Sync
+    # the flat palette with the same install-if-different rule.
+    local PALETTE_SRC="/etc/skel/.config/noctalia/palettes/${ACTIVE_THEME}.json"
+    local PALETTE_DEST="$HOME/.config/noctalia/palettes/${ACTIVE_THEME}.json"
+    mkdir -p "$(dirname "$PALETTE_DEST")"
+    if [[ -f "$PALETTE_SRC" ]]; then
+        if [[ ! -f "$PALETTE_DEST" ]] || ! cmp -s "$PALETTE_SRC" "$PALETTE_DEST"; then
+            cp "$PALETTE_SRC" "$PALETTE_DEST" \
+                && ok "Noctalia: ${ACTIVE_THEME} palette installed" \
+                || warn "Noctalia: ${ACTIVE_THEME} palette install failed"
+        else
+            ok "Noctalia: ${ACTIVE_THEME} palette (current)"
+        fi
+    else
+        warn "Noctalia: ${ACTIVE_THEME} palette source not in skel"
     fi
 
     log "--- Noctalia plugin repos ---"

@@ -1,7 +1,7 @@
 # Niello's default Noctalia plugins (v5 plugin system).
 #
-# The Akinus plugin source ships Akinus21's own plugins; the five
-# below are enabled by default. Users can disable any of them in
+# The Akinus plugin source ships Akinus21's own plugins; the
+# plugins below are enabled by default. Users can disable any of them in
 # Settings -> Plugins — Noctalia records that choice as an override
 # in the state settings.toml, which wins over this shipped config.
 #
@@ -20,12 +20,25 @@
 # displays-helper binary on PATH (source: displays/helper in the
 # plugins repo); without it the panel reports the helper missing
 # and changes nothing.
+#
+# tordex/system-updater and blackbartblues/keymap come from the
+# community source and are not optional extras: the shared bar in
+# settings.toml puts system-updater in the status_2 slot and the
+# keymap widget in the end section, on every variant alike (bar
+# parity, Dec 22, 2026). Without these two enabled, those bar
+# slots render nothing.
 
 [plugins]
-enabled = ["akinus/niello-settings", "akinus/spraypaint", "akinus/niello-startup-manager", "akinus/autofill", "akinus/displays"]
+enabled = ["akinus/niello-settings", "akinus/spraypaint", "akinus/niello-startup-manager", "akinus/autofill", "akinus/displays", "tordex/system-updater", "blackbartblues/keymap"]
 
 [[plugins.source]]
 name = "Akinus"
 kind = "git"
 location = "https://github.com/Akinus21/noctalia-plugins"
+enabled = true
+
+[[plugins.source]]
+name = "Noctalia Plugins"
+kind = "git"
+location = "https://github.com/noctalia-dev/noctalia-plugins"
 enabled = true

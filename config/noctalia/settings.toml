@@ -1,0 +1,111 @@
+# Niello's shipped default Noctalia settings — ONE source for every
+# variant (desktop, Surface, NVIDIA, Handheld). This file is the
+# default-settings layer: Noctalia's own state file
+# (~/.local/state/noctalia/settings.toml) records the user's live
+# choices and wins over anything here. Do not fork this per variant;
+# variant differences belong in plugins.toml and the niri includes.
+#
+# [theme] makes a fresh install boot Purple Haze with no user
+# action: the palette ships at palettes/Purple Haze.json in this
+# same directory (the flat-file location this Noctalia build reads
+# custom palettes from; colorschemes/ is kept for older builds).
+# Verified on device Dec 22, 2026: with the palette in palettes/
+# and this section in the seeded settings, colors.json regenerates
+# to the Purple Haze values (mPrimary #a8e000, mSurface #0b070d).
+
+[theme]
+mode           = "dark"
+shell_mode     = "dark"
+source         = "custom"
+custom_palette = "Purple Haze"
+
+# ── Bar ──────────────────────────────────────────────────────
+# The identical top bar on every Niello version (Gabriel's call,
+# Dec 22, 2026; the desktop's bar is the reference and this is its
+# exact layout, verified spliced into a live shell with no errors).
+# Full width, flush to the top and side edges, square corners,
+# primary-colored border. Start: launcher, wallpaper picker and
+# the three plugin status widgets; center: workspaces; end: tray,
+# the g3 capsule (notifications + system updater), clipboard, the
+# keymap widget, the g2 capsule (network, bluetooth, volume,
+# brightness, battery), the g1 capsule (clock + date), session
+# menu and the control center.
+
+[bar]
+order = ["default"]
+
+[bar.default]
+border          = "primary"
+border_width    = 1.0
+margin_ends     = 0
+radius_top_left = 0
+radius_top_right = 0
+start           = ["launcher", "wallpaper", "status", "status_3", "status_4"]
+center          = ["workspaces"]
+end             = ["tray", "group:g3", "clipboard", "widget", "group:g2", "group:g1", "session", "control-center"]
+
+[[bar.default.capsule_group]]
+id                  = "g1"
+members             = ["clock", "date"]
+enabled             = true
+fill                = "surface_container"
+opacity             = 1.0
+padding             = 6.0
+accordion           = false
+accordion_direction = "end"
+
+[[bar.default.capsule_group]]
+id                  = "g2"
+members             = ["network", "bluetooth", "volume", "brightness", "battery"]
+enabled             = true
+fill                = "surface_container"
+opacity             = 1.0
+padding             = 6.0
+accordion           = false
+accordion_direction = "end"
+
+[[bar.default.capsule_group]]
+id                  = "g3"
+members             = ["notifications", "status_2"]
+enabled             = true
+fill                = "surface_container"
+opacity             = 1.0
+padding             = 6.0
+accordion           = false
+accordion_direction = "end"
+
+# ── Bar widgets ──────────────────────────────────────────────
+# status/status_3/status_4 are the Akinus plugin widgets (spraypaint,
+# startup manager, displays); status_2 is the System Updates Manager
+# widget and "widget" is the keymap widget — both come from the
+# community plugin source, so plugins.toml must enable
+# tordex/system-updater and blackbartblues/keymap or those two bar
+# slots render nothing.
+
+[widget.status]
+type       = "akinus/spraypaint:status"
+show_label = false
+
+[widget.status_2]
+type = "tordex/system-updater:status"
+
+[widget.status_3]
+type = "akinus/niello-startup-manager:status"
+
+[widget.status_4]
+type = "akinus/displays:status"
+
+[widget.widget]
+type = "blackbartblues/keymap:widget"
+
+[widget.brightness]
+show_label = false
+
+[widget.network]
+show_label = false
+
+[widget.volume]
+show_label = false
+
+[widget.media]
+font_scale = 0.86

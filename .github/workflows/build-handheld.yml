@@ -76,6 +76,20 @@ jobs:
             ! modinfo /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko* | grep -q "00001ABE"
             allyko=$(ls /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko*)
             case "$allyko" in *.xz) xz -dc "$allyko";; *.zst) zstd -dc "$allyko";; *.gz) gzip -dc "$allyko";; *) cat "$allyko";; esac | grep -a "gamepad_modes_available" > /dev/null
+            # Kernel-format gate (Dec 23, 2026): both ally modules
+            # must be in the stock xz stream format (CRC32 check,
+            # dict=1MiB). The in-kernel module decompressor rejects
+            # plain-xz-default streams (CRC64 check, dict=8MiB) that
+            # userspace modinfo reads fine; the first ally image
+            # shipped exactly that defect, every assertion above
+            # passed on it, and only a live modprobe on the device
+            # caught it. Mirror of check_ko_xz in build-native.sh.
+            for ko in /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko.xz /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko.xz; do
+              if [ -f "$ko" ]; then
+                test "$(xz --robot --list "$ko" | grep "^file" | cut -f7)" = "CRC32"
+                xz -dc --memlimit=3145728 "$ko" > /dev/null
+              fi
+            done
             test -n "$(find /usr/lib/modules -name "ff-memless.ko*" -print -quit)"
             test -n "$(find /usr/lib/modules -name "led-class-multicolor.ko*" -print -quit)"
             test -f /usr/lib/systemd/user/niello-init.service

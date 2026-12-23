@@ -216,8 +216,23 @@ if [ "${HANDHELD:-false}" = "true" ]; then
     make -C "$KTREE" M="$ALLYWORK/hidasus" KCFLAGS=-DCONFIG_ASUS_ALLY_HID_MODULE modules
     test -f "$ALLYWORK/hidasus/hid-asus.ko" \
         || { echo "ERROR: guarded hid-asus.ko was not produced" >&2; exit 1; }
-    # Install both modules, replacing the stock hid-asus, matching
-    # the module compression the shipped kernel uses.
+    # Install both modules, replacing the stock hid-asus, in the
+    # module format the shipped kernel itself uses. For xz that is
+    # the kernel build system's own module compression
+    # (scripts/Makefile.lib, cmd_xzmisc: --check=crc32
+    # --lzma2=dict=1MiB) — NOT the xz defaults. Plain `xz -T0 -c`
+    # emits a CRC64 check with an 8 MiB dictionary; userspace tools
+    # (modinfo, kmod) read that fine, but the in-kernel module
+    # decompressor (kernel/module/decompress.c on lib/xz) accepts
+    # only the None/CRC32 integrity checks, so it rejects the
+    # stream header outright (XZ_OPTIONS_ERROR, logged as
+    # "decompression failed with status 6") and the module cannot
+    # load at all. That defect shipped in the first ally image —
+    # every gate below passed on it, because they all read the
+    # module through userspace — and was caught only by a live
+    # modprobe on the device (Dec 23, 2026). Compressing a stock
+    # module's contents with the kernel's parameters reproduces
+    # Fedora's stock .ko.xz byte-for-byte (verified Dec 23, 2026).
     MODDIR="/usr/lib/modules/${KVER}/kernel/drivers/hid"
     STOCK="$(basename "$(ls "$MODDIR"/hid-asus.ko* | head -n1)")"
     case "$STOCK" in
@@ -225,7 +240,7 @@ if [ "${HANDHELD:-false}" = "true" ]; then
     esac
     install_ko() {
         case "$EXT" in
-            xz)  xz -T0 -c "$1" > "$MODDIR/$2.xz" ;;
+            xz)  xz -T0 --check=crc32 --lzma2=dict=1MiB -c "$1" > "$MODDIR/$2.xz" ;;
             zst) zstd -q -f -c "$1" > "$MODDIR/$2.zst" ;;
             gz)  gzip -c "$1" > "$MODDIR/$2.gz" ;;
             *)   install -m 0644 "$1" "$MODDIR/$2" ;;
@@ -235,6 +250,32 @@ if [ "${HANDHELD:-false}" = "true" ]; then
     rm -f "$MODDIR"/hid-asus.ko*
     install_ko "$ALLYWORK/hidasus/hid-asus.ko" hid-asus.ko
     depmod -a "$KVER"
+    # Kernel-format gate: both installed modules must be in the
+    # exact stream format the in-kernel module decompressor
+    # accepts (see install_ko above). The modinfo-based gates
+    # below cannot see this defect — userspace decompresses a
+    # CRC64/8 MiB stream happily — so assert the two stream
+    # properties that differ from stock: the integrity check must
+    # be CRC32, and decoding must fit the stock decoder footprint
+    # (a dict=1 MiB stream needs 2 MiB; the defective dict=8 MiB
+    # format needs 9 MiB, so a 3 MiB decode memlimit separates
+    # them with margin in both directions).
+    check_ko_xz() {
+        local f="$1" check
+        check="$(xz --robot --list "$f" | grep '^file' | cut -f7)"
+        if [ "$check" != "CRC32" ]; then
+            echo "ERROR: $f has xz check '$check'; the in-kernel module decompressor accepts only CRC32" >&2
+            exit 1
+        fi
+        if ! xz -dc --memlimit=3145728 "$f" > /dev/null; then
+            echo "ERROR: $f does not decode within 3 MiB (dictionary larger than the stock 1 MiB module format)" >&2
+            exit 1
+        fi
+    }
+    if [ "$EXT" = "xz" ]; then
+        check_ko_xz "$MODDIR/asus-ally-hid.ko.xz"
+        check_ko_xz "$MODDIR/hid-asus.ko.xz"
+    fi
     # Fail-loud gates: the ally module exists, claims the pad, and
     # carries the gamepad-mode marker; hid-asus no longer claims
     # the pad; the ally module's dependencies are in the tree.
@@ -258,7 +299,7 @@ if [ "${HANDHELD:-false}" = "true" ]; then
         || { echo "ERROR: ff-memless (asus-ally-hid dependency) missing" >&2; exit 1; }
     [ -n "$(find "/usr/lib/modules/${KVER}/kernel" -name 'led-class-multicolor.ko*' -print -quit)" ] \
         || { echo "ERROR: led-class-multicolor (asus-ally-hid dependency) missing" >&2; exit 1; }
-    echo "asus-ally-hid: installed for kernel ${KVER} (stock hid-asus compression: ${EXT})"
+    echo "asus-ally-hid: installed for kernel ${KVER} (module format: ${EXT}, kernel compression parameters)"
     dnf remove -y patch
     rm -rf "$ALLYWORK"
 fi

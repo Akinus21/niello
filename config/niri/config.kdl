@@ -436,3 +436,7 @@ include "./noctalia.kdl"
 // Absent on other variants, hence optional.
 include optional=true "./surface-display.kdl"
 include optional=true "./handheld.kdl"
+
+// Display layout written by the displays plugin: per-monitor output
+// blocks keyed by EDID identity. Absent until the plugin runs.
+include optional=true "./displays.kdl"

@@ -921,6 +921,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-lite",
  "libc",
  "serde",
  "serde_json",

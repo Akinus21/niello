@@ -154,6 +154,86 @@ fn toggle_osk() {
     }
 }
 
+// ── InputPlumber DBus UI events (Guide / Quick Access / OSK) ────
+//
+// In shell mode the shell profile maps Guide to the dbus target
+// ui_guide and QuickAccess to ui_quick (niello-shell.yaml).
+// InputPlumber 0.86.1's DBus target device emits those as
+// InputEvent SIGNALS — interface org.shadowblip.Input.DBusDevice,
+// body (event: String, value: f64) — on the SYSTEM bus at the
+// target device object path (verified against the v0.86.1 source:
+// src/input/target/dbus.rs, src/dbus/interface/target/dbus.rs,
+// src/input/event/dbus.rs; signals, not method calls). Nothing
+// consumed them, so Guide and Quick Access were dead buttons;
+// this subscriber is the consumer.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiAction {
+    OpenLauncher,
+    OpenQuickSettings,
+    ToggleOsk,
+}
+
+/// Map an InputPlumber DBus UI event to a shell action. Only
+/// presses (value >= 0.5) act; releases and unknown events are
+/// ignored. Pure so the mapping is unit-testable without a bus.
+fn ui_event_action(event: &str, value: f64) -> Option<UiAction> {
+    if value < 0.5 {
+        return None;
+    }
+    match event {
+        "ui_guide" => Some(UiAction::OpenLauncher),
+        "ui_quick" => Some(UiAction::OpenQuickSettings),
+        "ui_osk" => Some(UiAction::ToggleOsk),
+        _ => None,
+    }
+}
+
+async fn watch_inputplumber_ui_events() {
+    use futures_lite::StreamExt as _;
+    let conn = match zbus::Connection::system().await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tongs: ui events: cannot connect to system bus: {e}");
+            return;
+        }
+    };
+    let rule = match zbus::MatchRule::builder()
+        .sender("org.shadowblip.InputPlumber")
+        .and_then(|b| b.path("/org/shadowblip/InputPlumber/devices/target/dbus0"))
+        .and_then(|b| b.interface("org.shadowblip.Input.DBusDevice"))
+        .and_then(|b| b.member("InputEvent"))
+    {
+        Ok(b) => b.build(),
+        Err(e) => {
+            eprintln!("tongs: ui events: bad match rule: {e}");
+            return;
+        }
+    };
+    let mut stream = match zbus::MessageStream::for_match_rule(rule, &conn, Some(64)).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tongs: ui events: cannot subscribe: {e}");
+            return;
+        }
+    };
+    while let Some(msg) = stream.next().await {
+        let Ok(msg) = msg else { continue };
+        if let Ok((event, value)) = msg.body().deserialize::<(String, f64)>() {
+            match ui_event_action(&event, value) {
+                Some(UiAction::OpenLauncher) => {
+                    noctalia_panel_toggle("akinus/niello-handheld:launcher")
+                }
+                Some(UiAction::OpenQuickSettings) => {
+                    noctalia_panel_toggle("akinus/niello-handheld:quick")
+                }
+                Some(UiAction::ToggleOsk) => toggle_osk(),
+                None => {}
+            }
+        }
+    }
+}
+
 // ── Daemon core (std threads; the niri stream is blocking IO) ────
 
 struct Shared {
@@ -482,6 +562,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         .serve_at("/org/niello/Tongs", service)?
         .build()
         .await?;
+    tokio::spawn(watch_inputplumber_ui_events());
     std::future::pending::<()>().await;
     Ok(())
 }
@@ -753,4 +834,34 @@ fn run_set_refresh(hz: u32) -> anyhow::Result<()> {
         return Ok(());
     }
     anyhow::bail!("no output with a current mode found")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_guide_opens_launcher_on_press_only() {
+        assert_eq!(
+            ui_event_action("ui_guide", 1.0),
+            Some(UiAction::OpenLauncher)
+        );
+        assert_eq!(ui_event_action("ui_guide", 0.0), None);
+    }
+
+    #[test]
+    fn ui_quick_opens_quick_settings_on_press_only() {
+        assert_eq!(
+            ui_event_action("ui_quick", 1.0),
+            Some(UiAction::OpenQuickSettings)
+        );
+        assert_eq!(ui_event_action("ui_quick", 0.49), None);
+    }
+
+    #[test]
+    fn ui_osk_toggles_and_unknown_events_are_ignored() {
+        assert_eq!(ui_event_action("ui_osk", 1.0), Some(UiAction::ToggleOsk));
+        assert_eq!(ui_event_action("ui_screenshot", 1.0), None);
+        assert_eq!(ui_event_action("", 1.0), None);
+    }
 }

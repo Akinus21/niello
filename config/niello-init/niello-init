@@ -360,6 +360,15 @@ sync_skel ".config/systemd/user/noctalia.service"
 # seeded (e.g. a bootc switch from another OS) still get the
 # Purple Haze default and the standard bar.
 sync_skel ".config/noctalia/settings.toml"
+# The shipped Noctalia config layer ([keybinds], [shell] overview
+# behaviour, launcher ignore_mouse). This was never synced, so on
+# homes skel did not seed at first login the file simply did not
+# exist and Noctalia ran on built-in defaults — which coincide
+# with most of the [keybinds] values, masking the gap until the
+# Settings keybind recorder was exercised on the Ally
+# (Dec 24, 2026). Same defaults-layer status as settings.toml:
+# the state file wins over anything here.
+sync_skel ".config/noctalia/config.toml"
 sync_skel ".config/systemd/user/flux-tray.service"
 sync_skel ".config/environment.d/90-linuxbrew.conf"
 systemctl --user daemon-reload 2>/dev/null || true

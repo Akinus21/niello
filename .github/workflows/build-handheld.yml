@@ -69,6 +69,7 @@ jobs:
             test -x /usr/bin/inputplumber
             test -x /usr/bin/powerstation
             test -x /usr/bin/tongs
+            test -x /usr/bin/wtype
             ls /usr/lib/modules/*/kernel/drivers/input/joystick/xpad.ko* > /dev/null
             ls /usr/lib/modules/*/kernel/drivers/hid/hid-asus.ko* > /dev/null
             ls /usr/lib/modules/*/kernel/drivers/hid/asus-ally-hid.ko* > /dev/null

@@ -116,7 +116,12 @@ mapping:
           motion:
             speed_pps: 800
 
-  # Buttons: A confirms, B backs out, X deletes, Y moves focus
+  # Buttons: A confirms, B backs out, Y moves focus. X and View
+  # are DBus actions handled by Tongs (Dec 24, 2026): X is
+  # ui_action, which Tongs splits by hold duration into a
+  # Backspace tap and an OSK toggle; View is ui_osk, a direct
+  # OSK toggle. InputPlumber has no long-press concept, so the
+  # split cannot live in this profile.
   - name: A Button
     source_event:
       gamepad:
@@ -134,7 +139,7 @@ mapping:
       gamepad:
         button: West
     target_events:
-      - keyboard: KeyBackspace
+      - dbus: ui_action
   - name: Y Button
     source_event:
       gamepad:
@@ -152,7 +157,7 @@ mapping:
       gamepad:
         button: Select
     target_events:
-      - keyboard: KeyTab
+      - dbus: ui_osk
 
   # Triggers click; LB scrolls down, stick click scrolls up
   - name: Right Trigger

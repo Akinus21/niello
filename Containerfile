@@ -1081,6 +1081,8 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         curl -fsSL -o /etc/yum.repos.d/charlieqle-wvkbd.repo https://copr.fedorainfracloud.org/coprs/charlieqle/wvkbd/repo/fedora-44/charlieqle-wvkbd-fedora-44.repo; \
         dnf install -y wvkbd-mobintl; \
         test -x /usr/bin/wvkbd-mobintl || { echo "ERROR: wvkbd-mobintl missing after COPR install" >&2; exit 1; }; \
+        dnf install -y wtype; \
+        test -x /usr/bin/wtype || { echo "ERROR: wtype missing after install" >&2; exit 1; }; \
         test -x /usr/bin/inputplumber || { echo "ERROR: inputplumber missing after install" >&2; exit 1; }; \
         test -x /usr/bin/powerstation || { echo "ERROR: powerstation missing after install" >&2; exit 1; }; \
         KVER="$(ls /usr/lib/modules | head -n1)"; \

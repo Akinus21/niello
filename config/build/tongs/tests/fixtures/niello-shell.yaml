@@ -134,7 +134,7 @@ mapping:
       gamepad:
         button: West
     target_events:
-      - keyboard: KeyBackspace
+      - dbus: ui_action
   - name: Y Button
     source_event:
       gamepad:
@@ -152,7 +152,7 @@ mapping:
       gamepad:
         button: Select
     target_events:
-      - keyboard: KeyTab
+      - dbus: ui_osk
 
   # Triggers click; LB scrolls down, stick click scrolls up
   - name: Right Trigger

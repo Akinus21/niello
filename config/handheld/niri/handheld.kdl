@@ -94,6 +94,27 @@ window-rule {
     open-floating true
 }
 
+// Window height caps for the internal panel (Dec 24, 2026). The
+// panel is 1920x1080 at scale 1.5, so the logical height is 720
+// and the top bar takes a 34px strut: no window may be taller
+// than 686. The desktop noctalia.kdl rule floats Noctalia
+// Settings at a fixed height of 920, which put its bottom ~234
+// logical px off-screen here (Gabriel's photo, Dec 24). This
+// file is included after the desktop rules, so these win:
+// Settings defaults to 672 (fully on-screen, internal scrolling
+// does the rest) and every window is capped at 686. Size caps do
+// not apply to fullscreen windows in niri 26.04, so games are
+// unaffected. Caveat: the numbers are tuned to the internal
+// panel; a taller docked display needs them revisited.
+window-rule {
+    match app-id="dev.noctalia.Noctalia"
+    default-window-height { fixed 672; }
+    max-height 686
+}
+window-rule {
+    max-height 686
+}
+
 // Pad focus and move binds (Gabriel, Dec 22, 2026). The shell
 // profile maps the D-pad to F13-F16 — keys no physical keyboard
 // produces, so they cannot collide with app keys, and plain

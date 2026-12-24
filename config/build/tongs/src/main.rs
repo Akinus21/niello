@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::io::BufRead;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -63,7 +64,7 @@ enum Cmd {
     State,
     /// List niri windows as id<TAB>app_id<TAB>title lines (plugin).
     Windows,
-    /// Focus a niri window by id (plugin launcher Running section).
+    /// Focus a niri window by id.
     Focus { id: u64 },
     /// Set the internal panel refresh rate in Hz (spec 9.3).
     SetRefresh { hz: u32 },
@@ -150,16 +151,25 @@ fn noctalia_panel_toggle(panel: &str) {
         .status();
 }
 
-fn toggle_osk() {
-    // wvkbd 0.19.4 (the shipped COPR build) has no SIGRTMIN toggle:
-    // SIGRTMIN kills it (verified on device Dec 22, 2026, exit
-    // status 163 in the unit journal). Its real interface is
-    // --hidden at start, SIGUSR2 to show, SIGUSR1 to hide, so the
-    // toggle is stateful here. Spec 6.7's SIGRTMIN note is an
-    // erratum against the pinned wvkbd.
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static OSK_SHOWN: AtomicBool = AtomicBool::new(false);
-    let show = !OSK_SHOWN.load(Ordering::Relaxed);
+fn noctalia_msg(args: &[&str]) {
+    let mut cmd = std::process::Command::new("noctalia");
+    cmd.arg("msg").args(args);
+    let _ = cmd.status();
+}
+
+// wvkbd 0.19.4 (the shipped COPR build) has no SIGRTMIN toggle:
+// SIGRTMIN kills it (verified on device Dec 22, 2026, exit
+// status 163 in the unit journal). Its real interface is
+// --hidden at start, SIGUSR2 to show, SIGUSR1 to hide, so the
+// visibility state is tracked here. Spec 6.7's SIGRTMIN note is
+// an erratum against the pinned wvkbd.
+static OSK_SHOWN: AtomicBool = AtomicBool::new(false);
+
+fn osk_shown() -> bool {
+    OSK_SHOWN.load(Ordering::Relaxed)
+}
+
+fn set_osk(show: bool) {
     let sig = if show { libc::SIGUSR2 } else { libc::SIGUSR1 };
     if let Ok(entries) = std::fs::read_dir("/proc") {
         for e in entries.flatten() {
@@ -179,10 +189,179 @@ fn toggle_osk() {
     }
 }
 
-// ── InputPlumber DBus UI events (Guide / Quick Access / OSK) ────
+fn toggle_osk() {
+    set_osk(!osk_shown());
+}
+
+/// Open/close state for the stock Noctalia launcher and its OSK
+/// pairing (spec 8.1 as amended Dec 24, 2026). Guide toggles the
+/// launcher; opening it also raises the OSK so Gabriel can type a
+/// search, and closing hides the OSK again — but only when Tongs
+/// was the one that raised it (a keyboard he opened himself with
+/// View stays up). Pure so the pairing is unit-testable.
+#[derive(Debug, Default, Clone, Copy)]
+struct LauncherPairing {
+    open: bool,
+    osk_shown_by_us: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LauncherToggle {
+    Open { show_osk: bool },
+    Close { hide_osk: bool },
+}
+
+impl LauncherPairing {
+    fn toggle(&mut self, osk_shown: bool) -> LauncherToggle {
+        if self.open {
+            self.open = false;
+            let hide_osk = self.osk_shown_by_us;
+            self.osk_shown_by_us = false;
+            LauncherToggle::Close { hide_osk }
+        } else {
+            self.open = true;
+            let show_osk = !osk_shown;
+            self.osk_shown_by_us = show_osk;
+            LauncherToggle::Open { show_osk }
+        }
+    }
+}
+
+/// Guide press: toggle the stock Noctalia launcher, paired with
+/// the OSK as described on LauncherPairing. Explicit panel-open /
+/// panel-close (not panel-toggle) because Tongs owns the state.
+fn toggle_stock_launcher(shared: &Arc<Mutex<Shared>>) {
+    let step = match shared.lock() {
+        Ok(mut sh) => sh.launcher.toggle(osk_shown()),
+        Err(_) => return,
+    };
+    match step {
+        LauncherToggle::Open { show_osk } => {
+            noctalia_msg(&["panel-open", "launcher"]);
+            if show_osk {
+                set_osk(true);
+            }
+        }
+        LauncherToggle::Close { hide_osk } => {
+            noctalia_msg(&["panel-close", "launcher"]);
+            if hide_osk {
+                set_osk(false);
+            }
+        }
+    }
+}
+
+/// Synthesize a Backspace tap with wtype (a virtual-keyboard
+/// client, like wvkbd). InputPlumber's SendEvent is polkit-blocked
+/// for the daemon's own use, and the shell profile no longer maps
+/// X to a key at all (see XHold), so the tap half of X lives here.
+/// Keysym spelling verified on device Dec 24, 2026: "BackSpace"
+/// (the launcher search test deleted exactly one character).
+fn send_backspace() {
+    let _ = std::process::Command::new("wtype")
+        .args(["-k", "BackSpace"])
+        .status();
+}
+
+/// Hold detection for X (spec 6.7 as amended Dec 24, 2026).
+/// InputPlumber 0.86.1 has no long-press concept, so the shell
+/// profile maps X to dbus ui_action and Tongs splits the press by
+/// duration: a release under the threshold is a Backspace tap
+/// (synthesized with wtype); holding past it toggles the OSK and
+/// swallows the release. The accepted tradeoff is that
+/// hold-X-to-repeat-delete no longer exists. Pure and
+/// unit-testable; the watcher supplies the clock and the timer.
+const X_HOLD_THRESHOLD: Duration = Duration::from_millis(450);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum XRelease {
+    /// Released before the threshold: emit a Backspace tap.
+    Tap,
+    /// The hold already fired: swallow the release.
+    Swallow,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct XHold {
+    pressed_at: Option<Instant>,
+    fired: bool,
+}
+
+impl XHold {
+    fn press(&mut self, now: Instant) {
+        self.pressed_at = Some(now);
+        self.fired = false;
+    }
+
+    /// Timer poll while held: returns true exactly once, at the
+    /// first poll at or past the threshold.
+    fn poll(&mut self, now: Instant) -> bool {
+        if !self.fired
+            && self
+                .pressed_at
+                .is_some_and(|t| now.duration_since(t) >= X_HOLD_THRESHOLD)
+        {
+            self.fired = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn release(&mut self) -> Option<XRelease> {
+        self.pressed_at.take()?;
+        let fired = std::mem::replace(&mut self.fired, false);
+        Some(if fired {
+            XRelease::Swallow
+        } else {
+            XRelease::Tap
+        })
+    }
+}
+
+/// One ui_action press or release from the shell profile's X
+/// mapping. Shell mode only: in game mode the game profile maps
+/// West to the pad itself and ui_action does not arrive.
+fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
+    if value >= 0.5 {
+        let armed = match shared.lock() {
+            Ok(mut sh) if sh.mode == Mode::Shell => {
+                sh.x_hold.press(Instant::now());
+                true
+            }
+            _ => false,
+        };
+        if armed {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(X_HOLD_THRESHOLD);
+                let fired = match shared.lock() {
+                    Ok(mut sh) => {
+                        sh.mode == Mode::Shell && sh.x_hold.poll(Instant::now())
+                    }
+                    Err(_) => false,
+                };
+                if fired {
+                    toggle_osk();
+                }
+            });
+        }
+    } else {
+        let (release, in_shell) = match shared.lock() {
+            Ok(mut sh) => (sh.x_hold.release(), sh.mode == Mode::Shell),
+            Err(_) => (None, false),
+        };
+        if in_shell && release == Some(XRelease::Tap) {
+            send_backspace();
+        }
+    }
+}
+
+// ── InputPlumber DBus UI events (Guide / Quick / View / X) ──────
 //
 // In shell mode the shell profile maps Guide to the dbus target
-// ui_guide and QuickAccess to ui_quick (niello-shell.yaml).
+// ui_guide, QuickAccess to ui_quick, View (Select) to ui_osk and
+// X to ui_action (niello-shell.yaml).
 // InputPlumber 0.86.1's DBus target device emits those as
 // InputEvent SIGNALS — interface org.shadowblip.Input.DBusDevice,
 // body (event: String, value: f64) — on the SYSTEM bus at the
@@ -268,10 +447,14 @@ async fn watch_inputplumber_ui_events(
                 signal.bump();
                 continue;
             }
+            // X is a press/release pair (tap = Backspace, hold =
+            // OSK), not a press-only action; see handle_x_action.
+            if event == "ui_action" {
+                handle_x_action(&shared, value);
+                continue;
+            }
             match ui_event_action(&event, value) {
-                Some(UiAction::OpenLauncher) => {
-                    noctalia_panel_toggle("akinus/niello-handheld:launcher")
-                }
+                Some(UiAction::OpenLauncher) => toggle_stock_launcher(&shared),
                 Some(UiAction::OpenQuickSettings) => {
                     noctalia_panel_toggle("akinus/niello-handheld:quick")
                 }
@@ -302,6 +485,13 @@ struct Shared {
     /// watcher (completion) and the reconciler (profile swap and
     /// timeout).
     capture: tongs::binds::CaptureState,
+    /// Stock-launcher open state and OSK pairing (spec 8.1 as
+    /// amended Dec 24, 2026), driven by Guide presses and the
+    /// OpenLauncher DBus method.
+    launcher: LauncherPairing,
+    /// X hold detector (spec 6.7 as amended Dec 24, 2026), fed
+    /// by ui_action presses/releases in the event watcher.
+    x_hold: XHold,
 }
 
 struct DaemonCore {
@@ -781,7 +971,7 @@ impl TongsService {
     }
 
     fn open_launcher(&self) {
-        noctalia_panel_toggle("akinus/niello-handheld:launcher");
+        toggle_stock_launcher(&self.shared);
     }
 
     fn open_quick_settings(&self) {
@@ -919,6 +1109,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         mode: Mode::Shell,
         tdp_profile_name: "performance".to_string(),
         capture: tongs::binds::CaptureState::default(),
+        launcher: LauncherPairing::default(),
+        x_hold: XHold::default(),
     }));
     let core_shared = shared.clone();
     let recon_shared = shared.clone();
@@ -1391,6 +1583,41 @@ mod tests {
             Some(UiAction::Screenshot)
         );
         assert_eq!(ui_event_action("ui_lock", 0.0), None);
+    }
+
+    #[test]
+    fn x_tap_is_backspace_and_hold_fires_once() {
+        let t0 = Instant::now();
+        let mut hold = XHold::default();
+        // Release with no press is nothing.
+        assert_eq!(hold.release(), None);
+        // Tap: release before the threshold is a Backspace.
+        hold.press(t0);
+        assert!(!hold.poll(t0 + Duration::from_millis(100)));
+        assert_eq!(hold.release(), Some(XRelease::Tap));
+        // Hold: the timer poll fires exactly once, at the
+        // threshold, and the release is swallowed.
+        hold.press(t0);
+        assert!(!hold.poll(t0 + X_HOLD_THRESHOLD - Duration::from_millis(1)));
+        assert!(hold.poll(t0 + X_HOLD_THRESHOLD));
+        assert!(!hold.poll(t0 + X_HOLD_THRESHOLD + Duration::from_millis(50)));
+        assert_eq!(hold.release(), Some(XRelease::Swallow));
+        // A fresh press after a hold starts clean.
+        hold.press(t0);
+        assert_eq!(hold.release(), Some(XRelease::Tap));
+    }
+
+    #[test]
+    fn launcher_pairing_only_hides_the_osk_it_showed() {
+        let mut p = LauncherPairing::default();
+        // OSK down: opening the launcher raises it, closing
+        // hides it again.
+        assert_eq!(p.toggle(false), LauncherToggle::Open { show_osk: true });
+        assert_eq!(p.toggle(true), LauncherToggle::Close { hide_osk: true });
+        // OSK already up (raised with View): opening does not
+        // re-show it and closing leaves it up.
+        assert_eq!(p.toggle(true), LauncherToggle::Open { show_osk: false });
+        assert_eq!(p.toggle(true), LauncherToggle::Close { hide_osk: false });
     }
 
     #[test]

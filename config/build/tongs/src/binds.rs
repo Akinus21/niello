@@ -261,6 +261,10 @@ impl Target {
                 "ui_guide" => "Launcher".to_string(),
                 "ui_quick" => "Quick settings".to_string(),
                 "ui_osk" => "Keyboard".to_string(),
+                // X in the shipped profile: Tongs splits the press
+                // into a Backspace tap and a hold for the OSK
+                // (spec 6.7 as amended Dec 24, 2026).
+                "ui_action" => "Backspace (hold: keyboard)".to_string(),
                 "ui_lock" => "Lock".to_string(),
                 "ui_screenshot" => "Screenshot".to_string(),
                 other => other.to_string(),
@@ -868,6 +872,8 @@ mod tests {
         let spec = |id: &str| binding_spec(&binding_of(&doc, control(id).unwrap()));
         assert_eq!(spec("guide"), "dbus:ui_guide");
         assert_eq!(spec("quick_access"), "dbus:ui_quick");
+        assert_eq!(spec("select"), "dbus:ui_osk");
+        assert_eq!(spec("west"), "dbus:ui_action");
         assert_eq!(spec("south"), "keyboard:KeyEnter");
         assert_eq!(spec("east"), "keyboard:KeyEsc");
         assert_eq!(spec("right_bumper"), "keyboard:KeyLeftMeta+keyboard:KeyLeftShift");

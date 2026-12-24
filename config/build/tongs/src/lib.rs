@@ -1,3 +1,4 @@
+pub mod binds;
 pub mod classify;
 pub mod hardware;
 pub mod inputplumber;

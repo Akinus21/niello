@@ -25,7 +25,6 @@ use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace
 use tongs::pin::{AttemptOutcome, AttemptState, PinVerifier};
 use tongs::profile::OverrideTable;
 
-const PROFILE_DIR: &str = "/usr/share/inputplumber/profiles";
 const SHIPPED_OVERRIDES: &str = "/usr/share/niello/handheld/tongs-defaults.toml";
 
 #[derive(Parser)]
@@ -73,6 +72,26 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HwCmd,
     },
+    /// Gamepad keybinds for the shell profile (spec 8.7).
+    Binds {
+        #[command(subcommand)]
+        cmd: BindsCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum BindsCmd {
+    /// Print every control and its current binding (tab-separated
+    /// rows for the plugin's keybind surface).
+    List,
+    /// Set a control's binding from a spec string
+    /// (e.g. keyboard:KeyEnter, mouse:button:Left, dbus:ui_osk,
+    /// gamepad:South, chords joined with '+'), or clear it with
+    /// the spec "none".
+    Set { control: String, spec: String },
+    /// Press-to-capture: arm capture on the running daemon and
+    /// print the id of the control pressed (spec 8.7).
+    Capture,
 }
 
 #[derive(Subcommand)]
@@ -101,7 +120,13 @@ enum HwCmd {
 }
 
 fn profile_path(name: &str) -> String {
-    format!("{PROFILE_DIR}/{name}.yaml")
+    // A user copy under ~/.config/inputplumber/profiles shadows
+    // the shipped profile: keybind edits write one (spec 8.7) and
+    // the spec 7.4 reset deletes the user copies to return to
+    // shipped behaviour.
+    tongs::binds::effective_profile_path(name)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn user_overrides_path() -> PathBuf {
@@ -172,6 +197,8 @@ enum UiAction {
     OpenLauncher,
     OpenQuickSettings,
     ToggleOsk,
+    Lock,
+    Screenshot,
 }
 
 /// Map an InputPlumber DBus UI event to a shell action. Only
@@ -185,11 +212,18 @@ fn ui_event_action(event: &str, value: f64) -> Option<UiAction> {
         "ui_guide" => Some(UiAction::OpenLauncher),
         "ui_quick" => Some(UiAction::OpenQuickSettings),
         "ui_osk" => Some(UiAction::ToggleOsk),
+        // Bindable from the keybind surface (spec 8.7); not part
+        // of the shipped profile's own mappings.
+        "ui_lock" => Some(UiAction::Lock),
+        "ui_screenshot" => Some(UiAction::Screenshot),
         _ => None,
     }
 }
 
-async fn watch_inputplumber_ui_events() {
+async fn watch_inputplumber_ui_events(
+    shared: Arc<Mutex<Shared>>,
+    signal: Arc<ReconSignal>,
+) {
     use futures_lite::StreamExt as _;
     let conn = match zbus::Connection::system().await {
         Ok(c) => c,
@@ -220,6 +254,20 @@ async fn watch_inputplumber_ui_events() {
     while let Some(msg) = stream.next().await {
         let Ok(msg) = msg else { continue };
         if let Ok((event, value)) = msg.body().deserialize::<(String, f64)>() {
+            // Press-to-capture events (cap_<control>, spec 8.7)
+            // are checked first: while a capture runs, the
+            // capture profile replaces every shell mapping, so a
+            // press must complete the capture and nothing else —
+            // and its release is never acted on.
+            let captured = match shared.lock() {
+                Ok(mut sh) => sh.capture.on_event(&event, value),
+                Err(_) => false,
+            };
+            if captured {
+                eprintln!("tongs: capture: identified {event}");
+                signal.bump();
+                continue;
+            }
             match ui_event_action(&event, value) {
                 Some(UiAction::OpenLauncher) => {
                     noctalia_panel_toggle("akinus/niello-handheld:launcher")
@@ -228,6 +276,16 @@ async fn watch_inputplumber_ui_events() {
                     noctalia_panel_toggle("akinus/niello-handheld:quick")
                 }
                 Some(UiAction::ToggleOsk) => toggle_osk(),
+                Some(UiAction::Lock) => {
+                    let _ = std::process::Command::new("loginctl")
+                        .args(["lock-session"])
+                        .status();
+                }
+                Some(UiAction::Screenshot) => {
+                    if let Ok(niri) = NiriClient::from_env() {
+                        let _ = niri.screenshot();
+                    }
+                }
                 None => {}
             }
         }
@@ -239,6 +297,11 @@ async fn watch_inputplumber_ui_events() {
 struct Shared {
     mode: Mode,
     tdp_profile_name: String,
+    /// Press-to-capture state (spec 8.7), shared by the DBus
+    /// service (arm/status/cancel), the InputPlumber event
+    /// watcher (completion) and the reconciler (profile swap and
+    /// timeout).
+    capture: tongs::binds::CaptureState,
 }
 
 struct DaemonCore {
@@ -487,8 +550,33 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
             .lock()
             .map(|s| s.mode)
             .unwrap_or(Mode::Shell);
-        let (want, profile_name) = desired_for_mode(mode);
-        let profile = profile_path(profile_name);
+        // Press-to-capture (spec 8.7) overrides the desired
+        // profile while it runs: the capture profile routes every
+        // press to DBus so the daemon can identify the control,
+        // and clearing the capture (press, timeout, cancel) makes
+        // this same loop restore the mode's profile. The timeout
+        // is checked here so a capture can never strand the pad on
+        // the capture profile.
+        let capturing = match shared.lock() {
+            Ok(mut sh) => {
+                sh.capture.check_timeout(Instant::now());
+                sh.capture.active
+            }
+            Err(_) => false,
+        };
+        let (want, profile_name, profile);
+        if capturing {
+            want = InterceptMode::Pass;
+            profile_name = tongs::binds::CAPTURE_PROFILE;
+            profile = tongs::binds::user_profile_path(profile_name)
+                .to_string_lossy()
+                .into_owned();
+        } else {
+            let (w, name) = desired_for_mode(mode);
+            want = w;
+            profile_name = name;
+            profile = profile_path(name);
+        }
         match ip.composite_devices() {
             Err(e) => {
                 if last_status != "unreachable" {
@@ -648,6 +736,7 @@ async fn watch_inputplumber_device_events(signal: Arc<ReconSignal>) {
 struct TongsService {
     shared: Arc<Mutex<Shared>>,
     device: &'static tongs::hardware::DeviceProfile,
+    recon: Arc<ReconSignal>,
 }
 
 #[zbus::interface(name = "org.niello.Tongs")]
@@ -701,6 +790,46 @@ impl TongsService {
 
     fn toggle_osk(&self) {
         toggle_osk();
+    }
+
+    /// Arm press-to-capture (spec 8.7): writes the capture
+    /// profile and flags the capture active; the reconciler swaps
+    /// it in and restores the mode profile when the capture
+    /// completes, times out, or is cancelled. Returns false when a
+    /// capture is already running or the profile cannot be
+    /// written.
+    fn start_capture(&self) -> bool {
+        if let Err(e) = tongs::binds::write_capture_profile() {
+            eprintln!("tongs: capture: cannot write capture profile: {e}");
+            return false;
+        }
+        let started = match self.shared.lock() {
+            Ok(mut sh) => sh.capture.start(Instant::now()),
+            Err(_) => false,
+        };
+        if started {
+            self.recon.bump();
+        }
+        started
+    }
+
+    /// Capture state: "idle", "pending", "timeout", or the id of
+    /// the control that was pressed.
+    fn capture_status(&self) -> String {
+        match self.shared.lock() {
+            Ok(mut sh) => {
+                sh.capture.check_timeout(Instant::now());
+                sh.capture.status()
+            }
+            Err(_) => "idle".to_string(),
+        }
+    }
+
+    fn cancel_capture(&self) {
+        if let Ok(mut sh) = self.shared.lock() {
+            sh.capture.cancel();
+        }
+        self.recon.bump();
     }
 
     fn verify_pin(&self, pin: String) -> String {
@@ -789,9 +918,12 @@ async fn run_daemon() -> anyhow::Result<()> {
     let shared = Arc::new(Mutex::new(Shared {
         mode: Mode::Shell,
         tdp_profile_name: "performance".to_string(),
+        capture: tongs::binds::CaptureState::default(),
     }));
     let core_shared = shared.clone();
     let recon_shared = shared.clone();
+    let ui_shared = shared.clone();
+    let recon_signal = Arc::new(ReconSignal::new());
     std::thread::spawn(move || {
         let mut core = DaemonCore {
             sm: StateMachine::new(),
@@ -808,18 +940,18 @@ async fn run_daemon() -> anyhow::Result<()> {
     let service = TongsService {
         shared,
         device: detect_current(),
+        recon: recon_signal.clone(),
     };
     let _conn = zbus::connection::Builder::session()?
         .name("org.niello.Tongs")?
         .serve_at("/org/niello/Tongs", service)?
         .build()
         .await?;
-    tokio::spawn(watch_inputplumber_ui_events());
+    tokio::spawn(watch_inputplumber_ui_events(ui_shared, recon_signal.clone()));
     // The reconciler keeps every composite device on the current
     // mode's profile + intercept, retrying until a device exists
     // and re-applying when one is (re)created; the signal watcher
     // wakes it immediately on InputPlumber changes.
-    let recon_signal = Arc::new(ReconSignal::new());
     {
         let recon_sig = recon_signal.clone();
         std::thread::spawn(move || reconcile_loop(recon_shared, recon_sig));
@@ -918,6 +1050,129 @@ fn fill_random(buf: &mut [u8]) {
     }
 }
 
+fn run_binds(cmd: BindsCmd) -> anyhow::Result<()> {
+    use tongs::binds;
+    match cmd {
+        BindsCmd::List => {
+            let (doc, _path) = binds::load_effective(binds::SHELL_PROFILE)?;
+            for c in binds::CONTROLS {
+                let targets = binds::binding_of(&doc, c);
+                let kind = match c.source {
+                    binds::SourceKind::Button(_) => "button",
+                    binds::SourceKind::Trigger(_) => "trigger",
+                    binds::SourceKind::AxisDir(_, _) => "axisdir",
+                    binds::SourceKind::Axis(_) => "axis",
+                };
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    c.id,
+                    c.display,
+                    c.group,
+                    if c.reserved { "1" } else { "0" },
+                    binds::binding_spec(&targets),
+                    binds::binding_label(&targets),
+                    kind,
+                );
+            }
+            Ok(())
+        }
+        BindsCmd::Set { control, spec } => {
+            let c = binds::control(&control).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown control {control}; known: {}",
+                    binds::CONTROLS
+                        .iter()
+                        .map(|c| c.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            // "gamepad:self" is the surface's passthrough: the
+            // control's own gamepad button. Only button sources
+            // have a verified target grammar for it.
+            let spec = if spec.contains("gamepad:self") {
+                match c.source {
+                    binds::SourceKind::Button(b) => {
+                        spec.replace("gamepad:self", &format!("gamepad:{b}"))
+                    }
+                    _ => anyhow::bail!(
+                        "gamepad:self (passthrough) is only available for button controls"
+                    ),
+                }
+            } else {
+                spec
+            };
+            let targets = binds::parse_binding(&spec)?;
+            let (mut doc, _) = binds::load_effective(binds::SHELL_PROFILE)?;
+            binds::set_binding(&mut doc, c, targets.clone())?;
+            let path = binds::save_user_profile(binds::SHELL_PROFILE, &doc)?;
+            // Live-reload only when the shell profile is the one
+            // loaded; in game mode the file persists and the
+            // daemon's normal apply picks it up on the next shell
+            // entry. The reconciler cannot see this change itself:
+            // the profile NAME does not change.
+            let ip = InputPlumber::new();
+            let mut reloaded = false;
+            if let Ok(devices) = ip.composite_devices() {
+                for d in &devices {
+                    if ip.get_profile_name(d).as_deref() == Some(binds::SHELL_PROFILE) {
+                        ip.apply_to_device(d, InterceptMode::Pass, &path.to_string_lossy())?;
+                        reloaded = true;
+                    }
+                }
+            }
+            println!(
+                "{} -> {} (saved {}; {})",
+                c.id,
+                binds::binding_label(&targets.unwrap_or_default()),
+                path.display(),
+                if reloaded { "applied live" } else { "applies on next shell entry" },
+            );
+            Ok(())
+        }
+        BindsCmd::Capture => {
+            let call = |method: &str| -> anyhow::Result<String> {
+                let out = std::process::Command::new("busctl")
+                    .args([
+                        "--user", "call", "org.niello.Tongs", "/org/niello/Tongs",
+                        "org.niello.Tongs", method,
+                    ])
+                    .output()?;
+                if !out.status.success() {
+                    anyhow::bail!(
+                        "busctl {method} failed: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                }
+                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            };
+            if call("StartCapture")? != "b true" {
+                anyhow::bail!("capture did not start (already running?)");
+            }
+            let deadline = Instant::now() + binds::CAPTURE_TIMEOUT + Duration::from_secs(3);
+            loop {
+                let reply = call("CaptureStatus")?;
+                // Reply shape: s "south"
+                let status = reply
+                    .trim_start_matches("s ")
+                    .trim_matches('"')
+                    .to_string();
+                if status != "pending" {
+                    println!("{status}");
+                    if status == "timeout" || status == "idle" {
+                        std::process::exit(1);
+                    }
+                    return Ok(());
+                }
+                if Instant::now() > deadline {
+                    anyhow::bail!("capture timed out waiting for the daemon");
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+}
+
 fn run_hw(cmd: HwCmd) -> anyhow::Result<()> {
     let dev = detect_current();
     match cmd {
@@ -989,6 +1244,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Cmd::SetRefresh { hz } => run_set_refresh(hz),
         Cmd::Hw { cmd } => run_hw(cmd),
+        Cmd::Binds { cmd } => run_binds(cmd),
     }
 }
 
@@ -1123,8 +1379,18 @@ mod tests {
     #[test]
     fn ui_osk_toggles_and_unknown_events_are_ignored() {
         assert_eq!(ui_event_action("ui_osk", 1.0), Some(UiAction::ToggleOsk));
-        assert_eq!(ui_event_action("ui_screenshot", 1.0), None);
+        assert_eq!(ui_event_action("ui_bogus", 1.0), None);
         assert_eq!(ui_event_action("", 1.0), None);
+    }
+
+    #[test]
+    fn ui_lock_and_screenshot_are_bindable_shell_actions() {
+        assert_eq!(ui_event_action("ui_lock", 1.0), Some(UiAction::Lock));
+        assert_eq!(
+            ui_event_action("ui_screenshot", 1.0),
+            Some(UiAction::Screenshot)
+        );
+        assert_eq!(ui_event_action("ui_lock", 0.0), None);
     }
 
     #[test]

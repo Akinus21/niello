@@ -1,0 +1,204 @@
+# Niello Handheld shell profile for InputPlumber (spec 6.5).
+# In shell mode InputPlumber runs intercept PASS (corrected
+# Dec 23, 2026: under ALL, InputPlumber routes EVERY translated
+# event to the DBus target only, so the keyboard/mouse mappings
+# below never reached any application; DBus UI events such as
+# Guide/QuickAccess are checked before the intercept mode, so
+# they reach Tongs in PASS too). This profile maps the pad to the
+# virtual keyboard and mouse targets so desktop apps receive real
+# keys (A = Return, left stick = arrows, D-pad = F13-F16 niri
+# focus keys, RB = Meta+Shift move modifier) and a pointer from
+# the right stick.
+#
+# Schema verified against InputPlumber 0.86.1 on device (Dec 22,
+# 2026): profiles require `kind: DeviceProfile`, target ids are the
+# bare SupportedTargetDeviceIds ("xbox-series", not
+# "gamepad:xbox-series"), and mappings follow the stock
+# mouse_keyboard_wasd.yaml grammar.
+version: 1
+kind: DeviceProfile
+name: niello-shell
+description: Niello Handheld shell navigation (pad to keyboard and mouse)
+target_devices:
+  - keyboard
+  - mouse
+mapping:
+  # Guide and Quick Access go to DBus for Tongs (the reclaim path)
+  - name: Guide
+    source_event:
+      gamepad:
+        button: Guide
+    target_events:
+      - dbus: ui_guide
+  - name: Quick Access
+    source_event:
+      gamepad:
+        button: QuickAccess
+    target_events:
+      - dbus: ui_quick
+
+  # D-pad to pad-only function keys, bound in handheld.kdl to niri
+  # focus cycling (F13 left, F14 right, F15 up, F16 down). Plain
+  # arrows stay free for apps and for the left stick; niri binds on
+  # arrows would steal them. With RB held (Meta+Shift, below) the
+  # same keys move instead of focusing.
+  - name: D-Up
+    source_event:
+      gamepad:
+        button: DPadUp
+    target_events:
+      - keyboard: KeyF15
+  - name: D-Down
+    source_event:
+      gamepad:
+        button: DPadDown
+    target_events:
+      - keyboard: KeyF16
+  - name: D-Left
+    source_event:
+      gamepad:
+        button: DPadLeft
+    target_events:
+      - keyboard: KeyF13
+  - name: D-Right
+    source_event:
+      gamepad:
+        button: DPadRight
+    target_events:
+      - keyboard: KeyF14
+
+  # Left stick to arrow keys
+  - name: Stick Left
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: left
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyLeft
+  - name: Stick Right
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: right
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyRight
+  - name: Stick Up
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: up
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyUp
+  - name: Stick Down
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: down
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyDown
+
+  # Right stick is the pointer
+  - name: Joystick Mouse
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+    target_events:
+      - mouse:
+          motion:
+            speed_pps: 800
+
+  # Buttons: A confirms, B backs out, X deletes, Y moves focus
+  - name: A Button
+    source_event:
+      gamepad:
+        button: South
+    target_events:
+      - keyboard: KeyEnter
+  - name: B Button
+    source_event:
+      gamepad:
+        button: East
+    target_events:
+      - keyboard: KeyEsc
+  - name: X Button
+    source_event:
+      gamepad:
+        button: West
+    target_events:
+      - keyboard: KeyBackspace
+  - name: Y Button
+    source_event:
+      gamepad:
+        button: North
+    target_events:
+      - keyboard: KeyTab
+  - name: Menu
+    source_event:
+      gamepad:
+        button: Start
+    target_events:
+      - keyboard: KeyEsc
+  - name: Select
+    source_event:
+      gamepad:
+        button: Select
+    target_events:
+      - keyboard: KeyTab
+
+  # Triggers click; LB scrolls down, stick click scrolls up
+  - name: Right Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: RightTrigger
+          deadzone: 0.2
+    target_events:
+      - mouse:
+          button: Left
+  - name: Left Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: LeftTrigger
+          deadzone: 0.2
+    target_events:
+      - mouse:
+          button: Right
+  # RB is the move modifier: it holds Meta+Shift, so D-pad focus
+  # keys (F13-F16) become niri move binds while it is held. Whether
+  # InputPlumber presses/releases ALL keyboard targets of a
+  # multi-target mapping together is UNVERIFIED (Dec 22, 2026);
+  # on-device verification is owed. Wheel-up moved to the
+  # right-stick click so scrolling keeps both directions.
+  - name: RB
+    source_event:
+      gamepad:
+        button: RightBumper
+    target_events:
+      - keyboard: KeyLeftMeta
+      - keyboard: KeyLeftShift
+  - name: LB
+    source_event:
+      gamepad:
+        button: LeftBumper
+    target_events:
+      - mouse:
+          wheel:
+            direction: down
+  - name: R3
+    source_event:
+      gamepad:
+        button: RightStick
+    target_events:
+      - mouse:
+          wheel:
+            direction: up

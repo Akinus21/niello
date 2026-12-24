@@ -37,6 +37,52 @@ transition_on_startup = true
 [wallpaper.default]
 path = "~/.config/noctalia/wallpapers/niello-wallpaper.png"
 
+# ── OSD ──────────────────────────────────────────────────────
+# Noctalia's on-screen display, set explicitly so it never
+# depends on upstream defaults being discovered (same rule as
+# [keybinds] in config.toml). One transient popup, centre-top,
+# for every kind: volume and brightness already arrive here via
+# the niri hardware-key binds (noctalia msg volume-up /
+# brightness-up in config/niri/noctalia.kdl), and the handheld
+# plugin sends its TDP and refresh-rate changes through the
+# custom kind (`noctalia msg osd-show`, gated by kinds.custom).
+# Handheld spec: one OSD style for volume, brightness and TDP,
+# centre-top — which is also Noctalia's upstream default
+# position, so the shared layer is correct on desktop too.
+# scale 1.25 (schema range 0.5–2.5): the popup is a glanceable
+# surface, and on the handheld's 1080p panel at 1.5 output scale
+# the default size is easy to miss mid-game; 1.25 is still
+# unobtrusive on the desktop. Like the rest of this file this
+# is one source for every variant — do not fork it for the
+# handheld.
+
+[osd]
+enabled           = true
+position          = "top_center"
+position_vertical = "top_center"
+orientation       = "horizontal"
+hide_delay_ms     = 1400
+scale             = 1.25
+
+[osd.kinds]
+volume             = true
+volume_output      = true
+volume_input       = true
+brightness         = true
+wifi               = true
+bluetooth          = true
+power_profile      = true
+caffeine           = true
+nightlight         = true
+dnd                = true
+lock_keys          = true
+keyboard_layout    = true
+media              = true
+media_volume       = true
+privacy            = true
+keyboard_backlight = true
+custom             = true
+
 # ── Bar ──────────────────────────────────────────────────────
 # The identical top bar on every Niello version (Gabriel's call,
 # Dec 22, 2026; the desktop's bar is the reference and this is its

@@ -257,12 +257,13 @@ impl DaemonCore {
         for a in actions {
             match a {
                 Action::SetIntercept(s) => {
-                    let mode = InterceptMode::parse(s).unwrap_or(InterceptMode::All);
-                    let profile = if s == "PASS" {
-                        profile_path("niello-game")
-                    } else {
-                        profile_path("niello-shell")
-                    };
+                    // The action string no longer identifies the
+                    // profile on its own: since the shell-mode
+                    // correction both modes apply PASS. The state
+                    // machine's current mode is the source of truth
+                    // for the (intercept, profile) pair.
+                    let (mode, profile_name) = desired_for_mode(self.sm.mode());
+                    let profile = profile_path(profile_name);
                     match self.ip.apply_mode(mode, &profile) {
                         Ok(0) => {
                             eprintln!(
@@ -272,8 +273,9 @@ impl DaemonCore {
                         }
                         Ok(n) => {
                             eprintln!(
-                                "tongs: applied intercept {s} + profile {profile} \
-                                 to {n} composite device(s)"
+                                "tongs: applied intercept {} + profile {profile} \
+                                 to {n} composite device(s)",
+                                mode.as_str()
                             );
                         }
                         Err(e) => {
@@ -426,9 +428,12 @@ impl DaemonCore {
 //     read-backs. Silence is what hid the original failure.
 
 /// Desired InputPlumber state for a mode: (intercept, profile name).
+/// Both modes are PASS: in ALL, InputPlumber 0.86.1 routes every
+/// event to the D-Bus targets only, which silently discards the
+/// shell profile's keyboard/mouse translations (see mode.rs docs).
 fn desired_for_mode(mode: Mode) -> (InterceptMode, &'static str) {
     match mode {
-        Mode::Shell => (InterceptMode::All, "niello-shell"),
+        Mode::Shell => (InterceptMode::Pass, "niello-shell"),
         Mode::Game => (InterceptMode::Pass, "niello-game"),
     }
 }
@@ -1126,7 +1131,7 @@ mod tests {
     fn desired_state_follows_mode() {
         assert_eq!(
             desired_for_mode(Mode::Shell),
-            (InterceptMode::All, "niello-shell")
+            (InterceptMode::Pass, "niello-shell")
         );
         assert_eq!(
             desired_for_mode(Mode::Game),

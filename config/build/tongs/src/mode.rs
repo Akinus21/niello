@@ -1,9 +1,25 @@
 //! Mode state machine (spec Sections 6.4 item 1 and 7.1/7.2).
 //!
-//! Exactly two modes. SHELL: InputPlumber intercept ALL, pad events go
-//! to Tongs. GAME: intercept PASS with the one-to-one game profile,
-//! pad flows to the focused game, Guide-class button intercepted by
-//! InputPlumber itself switches to ALL (the reclaim path).
+//! Exactly two modes. SHELL: intercept PASS with the shell profile,
+//! whose translated keyboard/mouse events flow to InputPlumber's
+//! uinput targets while Guide/QuickAccess translate to D-Bus UI
+//! events for Tongs. GAME: intercept PASS with the one-to-one game
+//! profile, pad flows to the focused game, Guide-class button
+//! intercepted by InputPlumber itself switches to ALL (the reclaim
+//! path).
+//!
+//! SHELL is PASS, not ALL, on purpose (corrected Dec 23, 2026): in
+//! InputPlumber 0.86.1's InterceptMode::Always, CompositeDevice::
+//! write_event routes EVERY event to the D-Bus target devices only,
+//! and the D-Bus target implements no keyboard/mouse capabilities,
+//! so the shell profile's keyboard/mouse translations are silently
+//! discarded and the pad can only ever fire D-Bus UI events. That
+//! was the dead-pad root cause: buttons produced panel toggles but
+//! no key or pointer ever reached an application. In PASS the
+//! translated events reach the uinput targets, and the profile's
+//! Guide/QuickAccess mappings (D-Bus capabilities) still land on
+//! the D-Bus target, because write_event checks the capability
+//! before the intercept mode.
 //!
 //! This module is pure logic: it takes events and a timestamp and
 //! returns the actions the daemon must perform. All IO lives in the
@@ -35,7 +51,8 @@ pub enum Event {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Set InputPlumber intercept mode: "ALL" or "PASS".
+    /// Set InputPlumber intercept mode: "PASS" (both modes; see the
+    /// module docs for why shell mode is not "ALL").
     SetIntercept(&'static str),
     /// Load an InputPlumber profile by name.
     SetProfile(&'static str),
@@ -153,7 +170,7 @@ impl StateMachine {
         match mode {
             Mode::Shell => vec![
                 Action::SetProfile(PROFILE_SHELL),
-                Action::SetIntercept("ALL"),
+                Action::SetIntercept("PASS"),
             ],
             Mode::Game => vec![
                 Action::SetProfile(PROFILE_GAME),
@@ -164,7 +181,7 @@ impl StateMachine {
 
     /// Failure posture (spec 6.4): if Tongs restarts, it must leave the
     /// pad usable. On startup the daemon forces game profile + PASS
-    /// when a game is focused, shell profile + ALL otherwise; this
+    /// when a game is focused, shell profile + PASS otherwise; this
     /// returns the startup action set for a given focus state.
     pub fn startup_actions(game_focused: bool) -> Vec<Action> {
         let mut sm = StateMachine::new();
@@ -174,7 +191,7 @@ impl StateMachine {
         } else {
             vec![
                 Action::SetProfile(PROFILE_SHELL),
-                Action::SetIntercept("ALL"),
+                Action::SetIntercept("PASS"),
             ]
         }
     }
@@ -224,7 +241,7 @@ mod tests {
         assert_eq!(sm.mode(), Mode::Game);
         let acts = sm.handle(Event::ReclaimPressed, t + Duration::from_secs(1));
         assert_eq!(sm.mode(), Mode::Shell);
-        assert!(acts.contains(&Action::SetIntercept("ALL")));
+        assert!(acts.contains(&Action::SetIntercept("PASS")));
         assert!(acts.contains(&Action::OpenQuickSettings));
     }
 
@@ -257,6 +274,6 @@ mod tests {
         sm.tick(t + DEBOUNCE + Duration::from_millis(1));
         let acts = sm.handle(Event::GameClosed, t + Duration::from_secs(1));
         assert_eq!(sm.mode(), Mode::Shell);
-        assert!(acts.contains(&Action::SetIntercept("ALL")));
+        assert!(acts.contains(&Action::SetIntercept("PASS")));
     }
 }

@@ -70,6 +70,29 @@ impl InterceptMode {
     }
 }
 
+/// Parse composite device paths out of `busctl tree` output. Tree
+/// lines end with the object path as the final whitespace-separated
+/// token; only direct CompositeDevice<N> children of the service
+/// root count (target/source device paths live elsewhere in the
+/// tree and must not match).
+pub fn parse_tree_device_paths(tree_output: &str) -> Vec<String> {
+    const PREFIX: &str = "/org/shadowblip/InputPlumber/CompositeDevice";
+    let mut out: Vec<String> = Vec::new();
+    for line in tree_output.lines() {
+        for token in line.split_whitespace() {
+            if let Some(rest) = token.strip_prefix(PREFIX) {
+                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                    let path = token.to_string();
+                    if !out.contains(&path) {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Parse the object paths out of a busctl reply listing composite
 /// devices. Reply lines contain quoted object paths; anything under
 /// the CompositeDevice namespace is a device.
@@ -108,12 +131,19 @@ pub fn parse_profile_reply(reply: &str) -> Option<String> {
 /// starts at InputPlumber's defaults (NONE + "Default"), which is
 /// exactly the dead-pad state this guards against.
 ///
-/// One exception: in GAME mode the desired intercept is PASS, and
-/// InputPlumber itself moves PASS -> ALL when the Guide-class
-/// button fires (the reclaim). ALL under a PASS desire is that
-/// transition in progress, not drift; forcing PASS back would yank
-/// the pad out from under the shell surface the reclaim is opening.
-/// The state machine's next apply resolves the mode properly.
+/// One exception: in GAME mode InputPlumber itself moves
+/// PASS -> ALL when the Guide-class button fires (the reclaim).
+/// ALL under a game-profile PASS desire is that transition in
+/// progress, not drift; forcing PASS back would yank the pad out
+/// from under the shell surface the reclaim is opening. The state
+/// machine's next apply resolves the mode properly.
+///
+/// The tolerance is scoped to the game profile on purpose: since
+/// the shell-mode correction, shell desire is also PASS, but ALL
+/// under the SHELL profile is a stuck, dead state (in ALL the
+/// shell profile's keyboard/mouse translations are discarded) that
+/// nothing transitions out of on its own. That is drift, and the
+/// reconciler must repair it.
 pub fn is_drift(
     cur_intercept: Option<u32>,
     cur_profile: Option<&str>,
@@ -127,7 +157,9 @@ pub fn is_drift(
         None => true,
         Some(cur) => {
             cur != want.as_u32()
-                && !(want == InterceptMode::Pass && cur == InterceptMode::All.as_u32())
+                && !(want == InterceptMode::Pass
+                    && cur == InterceptMode::All.as_u32()
+                    && want_profile_name == "niello-game")
         }
     }
 }
@@ -179,9 +211,25 @@ impl InputPlumber {
     }
 
     /// Object paths of all composite devices InputPlumber manages.
-    /// 0.86.1 exposes them as the Manager's GamepadOrder property;
-    /// there is no GetCompositeDevices method.
+    /// There is no GetCompositeDevices method in 0.86.1.
+    ///
+    /// Enumeration must NOT use the Manager's GamepadOrder property:
+    /// InputPlumber only lists a composite device there while it
+    /// has a GAMEPAD target attached (the order exists to number
+    /// players). The shell profile's targets are keyboard/mouse/
+    /// dbus, so a device running the shell profile vanishes from
+    /// GamepadOrder — Tongs went blind the moment its first apply
+    /// succeeded and could never repair later drift (found
+    /// Dec 23, 2026: the device sat at the wrong intercept while
+    /// Tongs reported "no composite devices yet"). The D-Bus
+    /// object tree always lists the CompositeDevice nodes, so
+    /// parse `busctl tree`; GamepadOrder remains as a fallback.
     pub fn composite_devices(&self) -> anyhow::Result<Vec<String>> {
+        let tree = self.busctl(&["tree", SERVICE])?;
+        let paths = parse_tree_device_paths(&tree);
+        if !paths.is_empty() {
+            return Ok(paths);
+        }
         let reply = self.busctl(&[
             "get-property",
             SERVICE,
@@ -344,6 +392,27 @@ mod tests {
     }
 
     #[test]
+    fn parses_device_paths_from_busctl_tree() {
+        // Shape of `busctl tree org.shadowblip.InputPlumber` on
+        // 0.86.1: only the CompositeDevice<N> roots count; the
+        // Manager and devices/ subtree must not match.
+        let tree = "\
+`- /org/shadowblip/InputPlumber
+  |- /org/shadowblip/InputPlumber/CompositeDevice0
+  |- /org/shadowblip/InputPlumber/Manager
+  `- /org/shadowblip/InputPlumber/devices
+    |- /org/shadowblip/InputPlumber/devices/source/event3
+    `- /org/shadowblip/InputPlumber/devices/target/keyboard0
+";
+        let paths = parse_tree_device_paths(tree);
+        assert_eq!(
+            paths,
+            vec!["/org/shadowblip/InputPlumber/CompositeDevice0".to_string()]
+        );
+        assert!(parse_tree_device_paths("").is_empty());
+    }
+
+    #[test]
     fn intercept_mode_property_values() {
         assert_eq!(InterceptMode::None.as_u32(), 0);
         assert_eq!(InterceptMode::Pass.as_u32(), 1);
@@ -403,9 +472,9 @@ mod tests {
     #[test]
     fn no_drift_when_state_matches() {
         assert!(!is_drift(
-            Some(2),
+            Some(1),
             Some("niello-shell"),
-            InterceptMode::All,
+            InterceptMode::Pass,
             "niello-shell"
         ));
         assert!(!is_drift(
@@ -433,6 +502,21 @@ mod tests {
             Some("niello-game"),
             InterceptMode::Pass,
             "niello-game"
+        ));
+    }
+
+    #[test]
+    fn shell_all_is_drift_not_reclaim() {
+        // ALL under the shell profile is the stuck dead-pad state:
+        // the shell profile's keyboard/mouse translations are
+        // discarded in ALL and nothing transitions out of it.
+        // Unlike the game-profile case, the reconciler must repair
+        // it, so it counts as drift.
+        assert!(is_drift(
+            Some(2),
+            Some("niello-shell"),
+            InterceptMode::Pass,
+            "niello-shell"
         ));
     }
 }

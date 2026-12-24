@@ -1,10 +1,14 @@
 # Niello Handheld shell profile for InputPlumber (spec 6.5).
-# In shell mode InputPlumber runs intercept ALL and Tongs consumes
-# the pad over DBus; this profile additionally maps the pad to the
-# virtual keyboard and mouse targets so desktop apps that never see
-# Tongs still receive real keys (A = Return, left stick = arrows,
-# D-pad = F13-F16 niri focus keys, RB = Meta+Shift move modifier)
-# and a pointer from the right stick.
+# In shell mode InputPlumber runs intercept PASS (corrected
+# Dec 23, 2026: under ALL, InputPlumber routes EVERY translated
+# event to the DBus target only, so the keyboard/mouse mappings
+# below never reached any application; DBus UI events such as
+# Guide/QuickAccess are checked before the intercept mode, so
+# they reach Tongs in PASS too). This profile maps the pad to the
+# virtual keyboard and mouse targets so desktop apps receive real
+# keys (A = Return, left stick = arrows, D-pad = F13-F16 niri
+# focus keys, RB = Meta+Shift move modifier) and a pointer from
+# the right stick.
 #
 # Schema verified against InputPlumber 0.86.1 on device (Dec 22,
 # 2026): profiles require `kind: DeviceProfile`, target ids are the

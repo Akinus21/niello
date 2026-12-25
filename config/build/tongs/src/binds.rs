@@ -208,6 +208,14 @@ pub enum Target {
     MouseMotion,
     Dbus(String),
     GamepadButton(String),
+    /// A catalogue action (spec 8.7 amendment, Dec 25, 2026):
+    /// a niri action or a Noctalia msg command from
+    /// crate::actions. The spec string is the catalogue key
+    /// ("niri:FocusColumnLeft", "noctalia:volume-up", ...).
+    /// In the profile it rides as a DBus target carrying the
+    /// catalogue's event name; the daemon resolves the event
+    /// back to the entry and executes it on a press.
+    Action(String),
 }
 
 impl Target {
@@ -218,6 +226,17 @@ impl Target {
         match kind {
             "keyboard" if !rest.is_empty() => Ok(Target::Keyboard(rest.to_string())),
             "dbus" if !rest.is_empty() => Ok(Target::Dbus(rest.to_string())),
+            "niri" | "noctalia" if !rest.is_empty() => {
+                // Catalogue specs are exact keys, not a free
+                // grammar: an unknown action name is an error
+                // here, not a binding that silently does
+                // nothing on the pad.
+                if crate::actions::by_spec(token).is_some() {
+                    Ok(Target::Action(token.to_string()))
+                } else {
+                    anyhow::bail!("unknown action spec: {token}")
+                }
+            }
             "gamepad" if !rest.is_empty() => Ok(Target::GamepadButton(rest.to_string())),
             "mouse" => match rest {
                 "motion" => Ok(Target::MouseMotion),
@@ -248,6 +267,7 @@ impl Target {
             Target::MouseMotion => "mouse:motion".to_string(),
             Target::Dbus(e) => format!("dbus:{e}"),
             Target::GamepadButton(b) => format!("gamepad:{b}"),
+            Target::Action(s) => s.clone(),
         }
     }
 
@@ -269,6 +289,11 @@ impl Target {
                 "ui_screenshot" => "Screenshot".to_string(),
                 other => other.to_string(),
             },
+            Target::Action(s) => match crate::actions::by_spec(s) {
+                Some(e) if s.starts_with("niri:") => format!("Niri: {}", e.label),
+                Some(e) => format!("Noctalia: {}", e.label),
+                None => s.clone(),
+            },
             Target::GamepadButton(b) => format!("Pad {}", button_label(b)),
         }
     }
@@ -281,6 +306,15 @@ impl Target {
             }
             Target::Dbus(e) => {
                 return Value::Mapping(single("dbus", Value::String(e.clone())));
+            }
+            Target::Action(s) => {
+                // A catalogue action rides in the profile as a
+                // DBus target with the catalogue's event name;
+                // the daemon's event watcher resolves it back.
+                let event = crate::actions::by_spec(s)
+                    .map(|e| e.event.to_string())
+                    .unwrap_or_else(|| s.clone());
+                return Value::Mapping(single("dbus", Value::String(event)));
             }
             Target::MouseButton(b) => {
                 inner.insert(
@@ -328,7 +362,13 @@ impl Target {
         let (key, val) = map.iter().next()?;
         match key.as_str()? {
             "keyboard" => Some(Target::Keyboard(val.as_str()?.to_string())),
-            "dbus" => Some(Target::Dbus(val.as_str()?.to_string())),
+            "dbus" => {
+                let name = val.as_str()?;
+                match crate::actions::by_event(name) {
+                    Some(e) => Some(Target::Action(e.spec.to_string())),
+                    None => Some(Target::Dbus(name.to_string())),
+                }
+            }
             "mouse" => {
                 let m = val.as_mapping()?;
                 if let Some(b) = m.get(Value::String("button".into())) {
@@ -942,6 +982,12 @@ mod tests {
             "mouse:motion",
             "dbus:ui_osk",
             "gamepad:North",
+            "niri:FocusColumnLeft",
+            "niri:FocusWorkspace:3",
+            "niri:SetColumnWidth:sub10pct",
+            "noctalia:volume-up",
+            "noctalia:session:lock",
+            "noctalia:panel-toggle:akinus/niello-handheld:quick",
         ] {
             let parsed = parse_binding(s).unwrap().unwrap();
             assert_eq!(binding_spec(&parsed), s);
@@ -949,6 +995,40 @@ mod tests {
         assert!(parse_binding("none").unwrap().is_none());
         assert!(parse_binding("mouse:button:Side").is_err());
         assert!(parse_binding("bogus").is_err());
+        // Unknown catalogue actions are rejected at parse time.
+        assert!(parse_binding("niri:NoSuchAction").is_err());
+        assert!(parse_binding("noctalia:no-such-command").is_err());
+    }
+
+    #[test]
+    fn action_targets_ride_as_dbus_events_in_yaml() {
+        let mut doc = shipped_doc();
+        let l3 = control("left_stick_click").unwrap();
+        set_binding(
+            &mut doc,
+            l3,
+            parse_binding("niri:ToggleOverview").unwrap(),
+        )
+        .unwrap();
+        // The profile entry is a plain dbus target carrying the
+        // catalogue event name...
+        let text = serde_yaml::to_string(&doc).unwrap();
+        assert!(text.contains("dbus"), "yaml: {text}");
+        assert!(text.contains("niri_toggle_overview"), "yaml: {text}");
+        // ...and reading it back resolves to the action spec.
+        assert_eq!(
+            binding_spec(&binding_of(&doc, l3)),
+            "niri:ToggleOverview"
+        );
+        assert_eq!(
+            binding_label(&binding_of(&doc, l3)),
+            "Niri: Toggle Overview"
+        );
+        // A pre-catalogue dbus target still reads back as itself.
+        assert_eq!(
+            binding_spec(&binding_of(&doc, control("guide").unwrap())),
+            "dbus:ui_guide"
+        );
     }
 
     #[test]

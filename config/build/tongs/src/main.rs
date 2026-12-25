@@ -87,9 +87,16 @@ enum BindsCmd {
     List,
     /// Set a control's binding from a spec string
     /// (e.g. keyboard:KeyEnter, mouse:button:Left, dbus:ui_osk,
-    /// gamepad:South, chords joined with '+'), or clear it with
-    /// the spec "none".
+    /// gamepad:South, niri:FocusColumnLeft,
+    /// noctalia:volume-up, chords joined with '+'), or clear
+    /// it with the spec "none". The full action catalogue is
+    /// `tongs binds actions`.
     Set { control: String, spec: String },
+    /// Print the bindable action catalogue (tab-separated
+    /// spec / label / category rows for the plugin's keybind
+    /// surface): the shell's own actions, every niri action,
+    /// every Noctalia command, and the keyboard key list.
+    Actions,
     /// Press-to-capture: arm capture on the running daemon and
     /// print the id of the control pressed (spec 8.7).
     Capture,
@@ -453,6 +460,17 @@ async fn watch_inputplumber_ui_events(
                 handle_x_action(&shared, value);
                 continue;
             }
+            // Catalogue actions (spec 8.7 amendment, Dec 25,
+            // 2026): a control bound to a niri action or a
+            // Noctalia command rides as a DBus target with the
+            // catalogue's event name; resolve and execute on
+            // the press edge only.
+            if let Some(entry) = tongs::actions::by_event(&event) {
+                if value >= 0.5 {
+                    execute_action(entry);
+                }
+                continue;
+            }
             match ui_event_action(&event, value) {
                 Some(UiAction::OpenLauncher) => toggle_stock_launcher(&shared),
                 Some(UiAction::OpenQuickSettings) => {
@@ -471,6 +489,35 @@ async fn watch_inputplumber_ui_events(
                 }
                 None => {}
             }
+        }
+    }
+}
+
+/// Execute one catalogue action on a pad press (spec 8.7
+/// amendment, Dec 25, 2026). Niri actions go over the IPC
+/// socket with the entry's complete argument object; Noctalia
+/// commands shell to `noctalia msg` with the entry's argv —
+/// the same two mechanisms the shell's own ui_* handlers use.
+/// Failures are logged, never fatal: a dead compositor must
+/// not take the event watcher down with it.
+fn execute_action(entry: &tongs::actions::ActionEntry) {
+    match entry.exec {
+        tongs::actions::Exec::Niri { action, args } => {
+            let parsed: serde_json::Value = match serde_json::from_str(args) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("tongs: bind action {}: bad args json: {e}", entry.spec);
+                    return;
+                }
+            };
+            match NiriClient::from_env().and_then(|n| n.action(action, Some(parsed))) {
+                Ok(()) => eprintln!("tongs: bind action: {} fired", entry.spec),
+                Err(e) => eprintln!("tongs: bind action {} failed: {e}", entry.spec),
+            }
+        }
+        tongs::actions::Exec::Msg { argv } => {
+            noctalia_msg(argv);
+            eprintln!("tongs: bind action: {} fired", entry.spec);
         }
     }
 }
@@ -1245,6 +1292,23 @@ fn fill_random(buf: &mut [u8]) {
 fn run_binds(cmd: BindsCmd) -> anyhow::Result<()> {
     use tongs::binds;
     match cmd {
+        BindsCmd::Actions => {
+            // One catalogue for the picker: shell/mouse entries
+            // first, then the executable niri/Noctalia actions,
+            // then the keyboard list. Rows are
+            // spec <TAB> label <TAB> category; category order
+            // is first-seen order and the panel preserves it.
+            for (spec, label, cat) in tongs::actions::PICKER_HEAD {
+                println!("{spec}\t{label}\t{cat}");
+            }
+            for e in tongs::actions::ACTIONS {
+                println!("{}\t{}\t{}", e.spec, e.label, e.category);
+            }
+            for (spec, label, cat) in tongs::actions::PICKER_KEYS {
+                println!("{spec}\t{label}\t{cat}");
+            }
+            Ok(())
+        }
         BindsCmd::List => {
             let (doc, _path) = binds::load_effective(binds::SHELL_PROFILE)?;
             for c in binds::CONTROLS {

@@ -14,7 +14,38 @@ use std::path::PathBuf;
 use crate::classify::WindowInfo;
 
 pub fn socket_path() -> Option<PathBuf> {
-    std::env::var_os("NIRI_SOCKET").map(PathBuf::from)
+    if let Some(p) = std::env::var_os("NIRI_SOCKET") {
+        return Some(PathBuf::from(p));
+    }
+    // Fallback for shells that did not inherit the session
+    // environment (SSH, cron): the socket lives in the runtime
+    // dir as niri.<...>.sock. Newest wins when stale sockets from
+    // earlier sessions linger.
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let uid = std::fs::read_to_string("/proc/self/status")
+                .ok()?
+                .lines()
+                .find(|l| l.starts_with("Uid:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .map(|u| u.to_string())?;
+            Some(PathBuf::from(format!("/run/user/{uid}")))
+        })?;
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for e in std::fs::read_dir(&runtime).ok()?.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("niri.") && name.ends_with(".sock") {
+            let mtime = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            candidates.push((mtime, e.path()));
+        }
+    }
+    candidates.sort_by_key(|(t, _)| *t);
+    candidates.pop().map(|(_, p)| p)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -154,11 +185,44 @@ impl NiriClient {
         self.action("Screenshot", None)
     }
 
-    /// Set the focused output's refresh mode, e.g. "1920x1080@120.000".
+    /// Query the Outputs reply: the map of output name to its
+    /// modes / current mode, as niri reports it.
+    pub fn outputs(&self) -> anyhow::Result<serde_json::Value> {
+        let reply = self.request("\"Outputs\"")?;
+        let v: serde_json::Value = serde_json::from_str(reply.trim())?;
+        if let Some(e) = v.get("Err") {
+            anyhow::bail!("niri Outputs query failed: {e}");
+        }
+        v.get("Ok")
+            .and_then(|o| o.get("Outputs"))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("unexpected niri Outputs reply: {reply}"))
+    }
+
+    /// Set an output's mode to a specific advertised mode.
     /// Spec 9.3: refresh presets go through niri.
-    pub fn set_output_mode(&self, output: &str, mode: &str) -> anyhow::Result<()> {
+    ///
+    /// The request shape is the one niri 26.04's own CLI sends
+    /// (captured on the wire): the field is "output", not "name",
+    /// and the mode is a Specific {width, height, refresh}
+    /// object, not a "1920x1080@120.000" string — the old shape
+    /// was rejected with "error parsing request". The refresh
+    /// must be an advertised mode's exact rate (59.999, not
+    /// 60.0): with a merely-close rate niri replies
+    /// OutputConfigChanged=Applied but silently keeps the
+    /// current mode, so callers pass the rate from the Outputs
+    /// reply (millihertz / 1000.0) and verify by re-querying.
+    pub fn set_output_mode(
+        &self,
+        output: &str,
+        width: u64,
+        height: u64,
+        refresh_hz: f64,
+    ) -> anyhow::Result<()> {
         let body = serde_json::json!({
-            "Output": {"name": output, "action": {"Mode": {"mode": mode}}}
+            "Output": {"output": output, "action": {"Mode": {"mode": {"Specific": {
+                "width": width, "height": height, "refresh": refresh_hz
+            }}}}}
         });
         let reply = self.request(&body.to_string())?;
         if reply.contains("\"Err\"") {

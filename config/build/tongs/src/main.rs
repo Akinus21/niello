@@ -1464,8 +1464,25 @@ fn run_state() -> anyhow::Result<()> {
     let st = backend.get_power_state().unwrap_or_default();
     println!("mode={}", get("Mode").unwrap_or_else(|| "unknown".into()));
     println!("device={}", dev.id);
-    println!("tdp_profile={}", get("TdpProfile").unwrap_or_else(|| "performance".into()));
+    // The profile is derived from the wattage the hardware
+    // actually reports, never from a name set earlier: the panel
+    // previously showed "performance" (a daemon-side default)
+    // while PowerStation sat at its own 30 W power-on value.
+    // When PowerStation cannot be read, say so.
+    let tdp_profile = match st.tdp_w {
+        Some(w) => TdpProfile::from_watts(dev, w)
+            .map(|p| p.name().to_string())
+            .unwrap_or_else(|| "custom".to_string()),
+        None => "unavailable".to_string(),
+    };
+    println!("tdp_profile={tdp_profile}");
     println!("tdp_w={}", st.tdp_w.map(|w| w.to_string()).unwrap_or_else(|| "-1".into()));
+    // Refresh rates the internal panel offers at its current
+    // resolution, so the quick panel renders only real modes.
+    // Empty when niri is unreachable; the panel falls back.
+    let (rates, current) = refresh_state().unwrap_or_default();
+    println!("refresh_rates={rates}");
+    println!("refresh_current={current}");
     println!("on_ac={}", st.on_ac);
     println!("battery_pct={}", st.battery_pct.map(|b| b.to_string()).unwrap_or_else(|| "0".into()));
     Ok(())
@@ -1507,43 +1524,106 @@ fn niri_request_windows(niri: &NiriClient) -> anyhow::Result<String> {
     Ok(line)
 }
 
-fn run_set_refresh(hz: u32) -> anyhow::Result<()> {
-    let path = tongs::niri::socket_path()
-        .ok_or_else(|| anyhow::anyhow!("NIRI_SOCKET is not set"))?;
-    use std::io::{BufRead, BufReader, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(&path)?;
-    stream.write_all(b"\"Outputs\"\n")?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut line = String::new();
-    reader.read_line(&mut line)?;
-    let v: serde_json::Value = serde_json::from_str(line.trim())?;
-    let outputs = v
-        .get("Ok")
-        .and_then(|o| o.get("Outputs"))
-        .and_then(|o| o.as_object())
-        .cloned()
-        .unwrap_or_default();
-    // Internal panel first (eDP), else the first output with a
-    // current mode.
-    let mut names: Vec<&String> = outputs.keys().collect();
+/// The output refresh switching acts on: the internal panel
+/// (eDP) first, else the first output with a current mode.
+fn pick_output(outputs: &serde_json::Value) -> Option<(String, serde_json::Value)> {
+    let map = outputs.as_object()?;
+    let mut names: Vec<&String> = map.keys().collect();
     names.sort_by_key(|n| !n.starts_with("eDP"));
     for name in names {
-        let out = &outputs[name];
-        let cur = &out["current_mode"];
-        if cur.is_null() {
-            continue;
+        let out = &map[name];
+        if !out["current_mode"].is_null() {
+            return Some((name.clone(), out.clone()));
         }
-        let modes = out["modes"].as_array().cloned().unwrap_or_default();
-        let m = &modes[cur.as_u64().unwrap_or(0) as usize];
-        let w = m["width"].as_u64().unwrap_or(1920);
-        let h = m["height"].as_u64().unwrap_or(1080);
-        let mode = format!("{w}x{h}@{hz}.000");
-        let niri = NiriClient::from_env()?;
-        niri.set_output_mode(name, &mode)?;
-        println!("output {name} set to {mode}");
-        return Ok(());
     }
-    anyhow::bail!("no output with a current mode found")
+    None
+}
+
+/// The output's live mode object, via its current_mode index.
+fn current_mode(out: &serde_json::Value) -> Option<serde_json::Value> {
+    let modes = out["modes"].as_array()?;
+    let idx = out["current_mode"].as_u64()? as usize;
+    modes.get(idx).cloned()
+}
+
+/// (rates, current) in whole Hz for the internal panel at its
+/// current resolution, for `tongs state`. Advertised rates are
+/// millihertz (119999 means "120 Hz" on the panel).
+fn refresh_state() -> Option<(String, String)> {
+    let niri = NiriClient::from_env().ok()?;
+    let outputs = niri.outputs().ok()?;
+    let (_, out) = pick_output(&outputs)?;
+    let cur = current_mode(&out)?;
+    let cur_mhz = cur["refresh_rate"].as_u64()?;
+    let mut rates: Vec<u32> = Vec::new();
+    for m in out["modes"].as_array()? {
+        if m["width"] == cur["width"] && m["height"] == cur["height"] {
+            if let Some(r) = m["refresh_rate"].as_u64() {
+                let hz = ((r + 500) / 1000) as u32;
+                if !rates.contains(&hz) {
+                    rates.push(hz);
+                }
+            }
+        }
+    }
+    rates.sort_unstable_by(|a, b| b.cmp(a));
+    let rates = rates
+        .iter()
+        .map(|r| r.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    Some((rates, ((cur_mhz + 500) / 1000).to_string()))
+}
+
+fn run_set_refresh(hz: u32) -> anyhow::Result<()> {
+    let niri = NiriClient::from_env()?;
+    let outputs = niri.outputs()?;
+    let (name, out) = pick_output(&outputs)
+        .ok_or_else(|| anyhow::anyhow!("no output with a current mode found"))?;
+    let cur = current_mode(&out)
+        .ok_or_else(|| anyhow::anyhow!("output {name} has no current mode"))?;
+    let w = cur["width"].as_u64().unwrap_or(1920);
+    let h = cur["height"].as_u64().unwrap_or(1080);
+    // Choose the advertised mode at the current resolution whose
+    // rate is closest to the request. niri only applies a
+    // Specific mode whose refresh matches an advertised rate
+    // exactly (59.999 works; 60.0 is acknowledged with "Applied"
+    // but silently keeps the current mode), so the rate sent is
+    // the advertised one, never a synthesised round number.
+    let target_mhz = (hz as u64) * 1000;
+    let mut best: Option<u64> = None;
+    if let Some(modes) = out["modes"].as_array() {
+        for m in modes {
+            if m["width"].as_u64() != Some(w) || m["height"].as_u64() != Some(h) {
+                continue;
+            }
+            if let Some(r) = m["refresh_rate"].as_u64() {
+                if best.map_or(true, |b| r.abs_diff(target_mhz) < b.abs_diff(target_mhz)) {
+                    best = Some(r);
+                }
+            }
+        }
+    }
+    let mhz = best
+        .ok_or_else(|| anyhow::anyhow!("output {name} advertises no modes at {w}x{h}"))?;
+    if mhz.abs_diff(target_mhz) > 500 {
+        anyhow::bail!("output {name} does not offer {hz} Hz at {w}x{h}");
+    }
+    niri.set_output_mode(&name, w, h, mhz as f64 / 1000.0)?;
+    // "Applied" is not proof (see NiriClient::set_output_mode):
+    // re-query and compare the live current mode.
+    let after = niri.outputs()?;
+    let now = after
+        .get(&name)
+        .and_then(current_mode)
+        .and_then(|m| m["refresh_rate"].as_u64());
+    if now != Some(mhz) {
+        anyhow::bail!(
+            "niri reported Applied but output {name} is still at {now:?} mHz, not {mhz}"
+        );
+    }
+    println!("output {name} set to {w}x{h}@{}", mhz as f64 / 1000.0);
+    Ok(())
 }
 
 #[cfg(test)]

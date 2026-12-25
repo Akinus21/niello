@@ -146,6 +146,35 @@ impl TdpProfile {
     pub fn available(&self, on_ac: bool) -> bool {
         !matches!(self, TdpProfile::TurboAc) || on_ac
     }
+
+    /// Lowercase name as used on the CLI and in `tongs state`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            TdpProfile::Silent => "silent",
+            TdpProfile::Performance => "performance",
+            TdpProfile::Turbo => "turbo",
+            TdpProfile::TurboAc => "turbo-ac",
+            TdpProfile::Custom(_) => "custom",
+        }
+    }
+
+    /// The named profile a watt reading corresponds to on this
+    /// device, if it matches a level exactly. Used to report the
+    /// profile the hardware is actually at instead of trusting a
+    /// name something set earlier.
+    pub fn from_watts(dev: &DeviceProfile, watts: u32) -> Option<TdpProfile> {
+        if watts == dev.levels[0].1 {
+            Some(TdpProfile::Silent)
+        } else if watts == dev.levels[1].1 {
+            Some(TdpProfile::Performance)
+        } else if watts == dev.levels[2].1 {
+            Some(TdpProfile::Turbo)
+        } else if watts == dev.turbo_ac_w {
+            Some(TdpProfile::TurboAc)
+        } else {
+            None
+        }
+    }
 }
 
 /// State the hardware daemon reports back, normalised across
@@ -171,20 +200,64 @@ pub trait HardwareBackend: Send {
 
 /// PowerStation backend (primary, spec 9.1).
 ///
-/// PowerStation exposes TDP control on the system bus at
-/// org.shadowblip.PowerStation. The calls are made through the
-/// `powerstation` client surface where available; this backend
-/// shells to busctl so Tongs does not need a second DBus stack
-/// version-locked to PowerStation's API churn. Readback parses the
-/// reply so a set is always verified (Niello rule: a control is not
-/// on until it reads back on).
+/// PowerStation 0.10 (0.10.3 in the current image) dropped the
+/// pre-0.9 API the first version of this backend was written
+/// against: there is no /org/shadowblip/PowerStation object and
+/// no SetTdp method, so every call failed with "Unknown object".
+/// The 0.10 API is property-based. The daemon owns the well-known
+/// name org.shadowblip.PowerStation on the system bus and exposes
+/// the APU power limit as the writable `TDP` property (a double,
+/// in watts) of interface org.shadowblip.GPU.Card.TDP on the GPU
+/// card object /org/shadowblip/Performance/GPU/card<N>. The calls
+/// are made through busctl so Tongs does not need a second DBus
+/// stack version-locked to PowerStation's API churn. Readback
+/// parses the reply so a set is always verified (Niello rule: a
+/// control is not on until it reads back on).
 pub struct PowerStationBackend {
     pub dry_run: bool,
+    card_path: Option<String>,
 }
+
+const PS_SERVICE: &str = "org.shadowblip.PowerStation";
+const PS_TDP_IFACE: &str = "org.shadowblip.GPU.Card.TDP";
+const PS_GPU_PREFIX: &str = "/org/shadowblip/Performance/GPU/card";
 
 impl PowerStationBackend {
     pub fn new() -> Self {
-        PowerStationBackend { dry_run: false }
+        PowerStationBackend {
+            dry_run: false,
+            card_path: None,
+        }
+    }
+
+    /// Locate the GPU card object in PowerStation's tree. The
+    /// card index is not stable API, so it is discovered, never
+    /// hardcoded.
+    fn gpu_card_path(&mut self) -> anyhow::Result<String> {
+        if let Some(p) = &self.card_path {
+            return Ok(p.clone());
+        }
+        let out = std::process::Command::new("busctl")
+            .args(["--system", "tree", PS_SERVICE])
+            .output()?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "busctl tree {PS_SERVICE} failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        let tree = String::from_utf8_lossy(&out.stdout);
+        let path = parse_gpu_card_path(&tree).ok_or_else(|| {
+            anyhow::anyhow!("no GPU card object in PowerStation's D-Bus tree")
+        })?;
+        self.card_path = Some(path.clone());
+        Ok(path)
+    }
+
+    fn get_tdp_w(&mut self) -> anyhow::Result<u32> {
+        let path = self.gpu_card_path()?;
+        let w = busctl_get_f64(PS_SERVICE, &path, PS_TDP_IFACE, "TDP")?;
+        Ok(w.round() as u32)
     }
 }
 
@@ -204,12 +277,7 @@ impl HardwareBackend for PowerStationBackend {
         // backend-independent and always readable.
         let mut st = read_power_supply_state();
         if !self.dry_run {
-            if let Ok(w) = busctl_get_u32(
-                "org.shadowblip.PowerStation",
-                "/org/shadowblip/PowerStation",
-                "org.shadowblip.PowerStation",
-                "Tdp",
-            ) {
+            if let Ok(w) = self.get_tdp_w() {
                 st.tdp_w = Some(w);
             }
         }
@@ -220,36 +288,63 @@ impl HardwareBackend for PowerStationBackend {
         if self.dry_run {
             return Ok(());
         }
-        busctl_call(
-            "org.shadowblip.PowerStation",
-            "/org/shadowblip/PowerStation",
-            "org.shadowblip.PowerStation",
-            "SetTdp",
-            &["u", &watts.to_string()],
-        )?;
-        // Readback verification.
+        let path = self.gpu_card_path()?;
+        let out = std::process::Command::new("busctl")
+            .args([
+                "--system",
+                "set-property",
+                PS_SERVICE,
+                &path,
+                PS_TDP_IFACE,
+                "TDP",
+                "d",
+                &watts.to_string(),
+            ])
+            .output()?;
+        // PowerStation 0.10 sometimes returns an error reply
+        // ("No TDP Interface available to set TDP") for a set that
+        // did land: its journal shows the ASUS WMI SPL write and
+        // the new value, and the property reads back changed. The
+        // readback is the authority, so the set-property exit
+        // status is only surfaced when the readback disagrees.
         let st = self.get_power_state()?;
         match st.tdp_w {
             Some(w) if w == watts => Ok(()),
-            other => anyhow::bail!("TDP readback mismatch: set {watts}, read {other:?}"),
+            other => anyhow::bail!(
+                "TDP set failed ({}); readback: set {watts}, read {other:?}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
         }
     }
 
-    fn set_charge_limit_pct(&mut self, pct: u32) -> anyhow::Result<()> {
+    fn set_charge_limit_pct(&mut self, _pct: u32) -> anyhow::Result<()> {
         if self.dry_run {
             return Ok(());
         }
-        // ASUS charge limit sysfs is the kernel path both PowerStation
-        // and HHD write; the hardware daemon owns the write in the
-        // shipped config, Tongs asks it over DBus.
-        busctl_call(
-            "org.shadowblip.PowerStation",
-            "/org/shadowblip/PowerStation",
-            "org.shadowblip.PowerStation",
-            "SetChargeLimit",
-            &["u", &pct.to_string()],
+        // PowerStation 0.10 exposes no charge-limit interface at
+        // all (its tree is only the Performance CPU/GPU objects),
+        // and the sysfs threshold is root-writable only, so there
+        // is no path for the user-running Tongs to set this. Say
+        // so instead of failing against a vanished API.
+        anyhow::bail!(
+            "charge limit is not exposed by PowerStation 0.10 and the sysfs threshold is root-only; cannot set from Tongs"
         )
     }
+}
+
+/// Extract the GPU card object path from `busctl tree` output for
+/// the PowerStation service. Card objects sit directly under
+/// /org/shadowblip/Performance/GPU/ as card<N>; their children
+/// (card1/DP/1, ...) are not cards.
+fn parse_gpu_card_path(tree: &str) -> Option<String> {
+    for tok in tree.split(|c: char| c.is_whitespace() || matches!(c, '├' | '└' | '─' | '│')) {
+        if let Some(rest) = tok.strip_prefix(PS_GPU_PREFIX) {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// HHD backend (fallback, spec 9.1): used only when PowerStation is
@@ -325,41 +420,25 @@ fn read_power_supply_state() -> PowerState {
     st
 }
 
-fn busctl_get_u32(bus: &str, path: &str, iface: &str, prop: &str) -> anyhow::Result<u32> {
+fn busctl_get_f64(bus: &str, path: &str, iface: &str, prop: &str) -> anyhow::Result<f64> {
     let out = std::process::Command::new("busctl")
         .args(["--system", "get-property", bus, path, iface, prop])
         .output()?;
     if !out.status.success() {
-        anyhow::bail!("busctl get-property {prop} failed");
+        anyhow::bail!(
+            "busctl get-property {prop} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    // Reply shape: "u 15"
-    text.split_whitespace()
-        .last()
-        .and_then(|v| v.parse().ok())
+    parse_busctl_f64(&text)
         .ok_or_else(|| anyhow::anyhow!("unparseable busctl reply: {text}"))
 }
 
-fn busctl_call(
-    bus: &str,
-    path: &str,
-    iface: &str,
-    method: &str,
-    args: &[&str],
-) -> anyhow::Result<()> {
-    let mut cmd = std::process::Command::new("busctl");
-    cmd.args(["--system", "call", bus, path, iface, method]);
-    for a in args {
-        cmd.arg(a);
-    }
-    let out = cmd.output()?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "busctl call {method} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
-    Ok(())
+/// Parse a busctl get-property reply for a double property.
+/// Reply shape: "d 25".
+fn parse_busctl_f64(text: &str) -> Option<f64> {
+    text.split_whitespace().last()?.parse().ok()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -404,10 +483,68 @@ mod tests {
 
     #[test]
     fn powerstation_dry_run_set_is_ok() {
-        let mut b = PowerStationBackend { dry_run: true };
+        let mut b = PowerStationBackend {
+            dry_run: true,
+            card_path: None,
+        };
         assert_eq!(b.name(), "powerstation");
         assert!(b.set_tdp_w(15).is_ok());
         // get_power_state must never panic on a machine without a battery.
         let _ = b.get_power_state().unwrap();
+    }
+
+    #[test]
+    fn gpu_card_path_parsed_from_tree() {
+        // Shape of `busctl tree org.shadowblip.PowerStation` on
+        // the Ally (PowerStation 0.10.3), trimmed.
+        let tree = "\
+└─ /org
+  └─ /org/shadowblip
+    └─ /org/shadowblip/Performance
+      ├─ /org/shadowblip/Performance/CPU
+      └─ /org/shadowblip/Performance/GPU
+        └─ /org/shadowblip/Performance/GPU/card1
+          ├─ /org/shadowblip/Performance/GPU/card1/DP
+          │ ├─ /org/shadowblip/Performance/GPU/card1/DP/1
+          └─ /org/shadowblip/Performance/GPU/card1/eDP
+            └─ /org/shadowblip/Performance/GPU/card1/eDP/1
+";
+        assert_eq!(
+            parse_gpu_card_path(tree).as_deref(),
+            Some("/org/shadowblip/Performance/GPU/card1")
+        );
+        assert_eq!(parse_gpu_card_path("└─ /org\n"), None);
+    }
+
+    #[test]
+    fn busctl_f64_reply_parsed() {
+        assert_eq!(parse_busctl_f64("d 25\n"), Some(25.0));
+        assert_eq!(parse_busctl_f64("d 13.5"), Some(13.5));
+        assert_eq!(parse_busctl_f64(""), None);
+    }
+
+    #[test]
+    fn profile_from_watts_matches_levels() {
+        assert_eq!(
+            TdpProfile::from_watts(&ALLY_2023_Z1, 9),
+            Some(TdpProfile::Silent)
+        );
+        assert_eq!(
+            TdpProfile::from_watts(&ALLY_2023_Z1, 13),
+            Some(TdpProfile::Performance)
+        );
+        assert_eq!(
+            TdpProfile::from_watts(&ALLY_2023_Z1, 20),
+            Some(TdpProfile::Turbo)
+        );
+        assert_eq!(
+            TdpProfile::from_watts(&ALLY_2023_Z1, 25),
+            Some(TdpProfile::TurboAc)
+        );
+        // PowerStation's own power-on default on the Ally: no
+        // named Tongs level, must not be reported as one.
+        assert_eq!(TdpProfile::from_watts(&ALLY_2023_Z1, 30), None);
+        assert_eq!(TdpProfile::TurboAc.name(), "turbo-ac");
+        assert_eq!(TdpProfile::Custom(17).name(), "custom");
     }
 }

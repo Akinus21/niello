@@ -1077,7 +1077,7 @@ RUN if [ "$HANDHELD" = "true" ]; then \
             echo "ERROR: HANDHELD=true requires GAMING=true" >&2; exit 1; \
         fi; \
         test -x /usr/bin/tongs || { echo "ERROR: Tongs missing (build-native HANDHELD gate failed)" >&2; exit 1; }; \
-        dnf install -y inputplumber-0.86.1 powerstation brightnessctl; \
+        dnf install -y --exclude=steam inputplumber-0.86.1 powerstation brightnessctl; \
         curl -fsSL -o /etc/yum.repos.d/charlieqle-wvkbd.repo https://copr.fedorainfracloud.org/coprs/charlieqle/wvkbd/repo/fedora-44/charlieqle-wvkbd-fedora-44.repo; \
         dnf install -y wvkbd-mobintl; \
         test -x /usr/bin/wvkbd-mobintl || { echo "ERROR: wvkbd-mobintl missing after COPR install" >&2; exit 1; }; \
@@ -1085,6 +1085,7 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         test -x /usr/bin/wtype || { echo "ERROR: wtype missing after install" >&2; exit 1; }; \
         test -x /usr/bin/inputplumber || { echo "ERROR: inputplumber missing after install" >&2; exit 1; }; \
         test -x /usr/bin/powerstation || { echo "ERROR: powerstation missing after install" >&2; exit 1; }; \
+        ! rpm -q steam > /dev/null 2>&1 || { echo "ERROR: native steam RPM present — handheld ships the Steam Flatpak only (spec 10.1); it arrives via InputPlumber's Recommends, excluded above" >&2; exit 1; }; \
         KVER="$(ls /usr/lib/modules | head -n1)"; \
         KV="${KVER%.x86_64}"; \
         dnf install -y "https://kojipkgs.fedoraproject.org/packages/kernel/${KV%%-*}/${KV#*-}/x86_64/kernel-modules-extra-${KV}.x86_64.rpm" || dnf install -y "kernel-modules-extra-${KV}"; \

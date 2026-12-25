@@ -886,11 +886,16 @@ IRONEOF
 
         # Steam Flatpak overrides (spec 10.1): the games library on
         # the microSD mount and a home Games dir must be reachable
-        # from inside the sandbox.
+        # from inside the sandbox. The pre-Flatpak native Steam
+        # library at ~/.local/share/Steam (300 GB+) is granted too,
+        # so the Flatpak client can adopt it as a library folder
+        # after the native package was removed from the image
+        # (Dec 25, 2026).
         if flatpak list --user --app 2>/dev/null | grep -q "com.valvesoftware.Steam"; then
             bounded 120 flatpak override --user \
                 --filesystem=/run/media \
                 --filesystem="$HOME/Games" \
+                --filesystem="$HOME/.local/share/Steam" \
                 com.valvesoftware.Steam 2>&1 \
                 && ok "Handheld: Steam overrides applied" \
                 || warn "Handheld: Steam override failed"

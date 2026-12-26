@@ -12,7 +12,11 @@
 # it at the end of the layer.
 #
 # Kept in runtime on purpose: gcc-c++, make, pkgconf (Homebrew source
-# builds may need a compiler; cut only when that is disproven).
+# builds may need a compiler; cut only when that is disproven) — and
+# glibc-devel + libstdc++-devel, because gcc Requires the first and
+# gcc-c++ Requires the second: sweeping them with the other -devel
+# packages takes the compiler out as a reverse dependency (this
+# actually happened, see the removal block below).
 set -euo pipefail
 
 # ── Build deps: noctalia-greeter + noctalia + Duo + wl-kbptr ──────
@@ -308,7 +312,21 @@ fi
 # clean_requirements_on_remove=False is load-bearing: the runtime
 # libraries the -devel packages pulled in must stay, because the
 # binaries above are not RPM-tracked and dnf cannot see them.
-DEVEL=$(rpm -qa --queryformat '%{NAME}\n' | grep -- '-devel$' || true)
+# Dec 25, 2026 postmortem: glibc-devel and libstdc++-devel are EXCLUDED
+# from this sweep. gcc Requires glibc-devel and gcc-c++ Requires
+# libstdc++-devel, so removing them removed gcc/gcc-c++ as reverse
+# dependencies — while make and pkgconf (no -devel deps) survived,
+# which made the loss easy to miss. Without a system compiler,
+# Homebrew refuses every formula that has no bottle ("Error: No
+# developer tools installed"), and most akinus21/tap formulae are
+# bottle-less prebuilt-binary installs (iron, patina, ingot,
+# akspraypaint, niello-settings, dykem, apprentice). Gabriel's desktop
+# only looked unaffected because its brew installs predated the
+# Dec 10, 2026 toolchain removal and persist in /home/linuxbrew; the
+# Ally's Bazzite-carryover home ran its first Niello brew pass under
+# a compiler-less image and lost the whole app set.
+DEVEL=$(rpm -qa --queryformat '%{NAME}\n' | grep -- '-devel$' \
+    | grep -vxE 'glibc-devel|libstdc++-devel' || true)
 echo "Removing toolchain and $(echo "$DEVEL" | grep -c . || true) -devel packages"
 # shellcheck disable=SC2086
 dnf remove -y --setopt=clean_requirements_on_remove=False \
@@ -338,5 +356,15 @@ for bin in /usr/bin/wl-kbptr /usr/local/bin/flux /usr/local/bin/apprentice /usr/
 done
 rpm -q meson cmake cargo 2>&1 | grep -q 'not installed' \
     && echo "ok: meson/cmake/cargo gone" || true
+# The kept compiler must SURVIVE the sweep (Dec 25, 2026: it did not —
+# see the removal block). Fail the build loudly rather than shipping
+# another image whose Homebrew cannot install bottle-less formulae.
+for bin in /usr/bin/gcc /usr/bin/g++ /usr/bin/make; do
+    if [ -x "$bin" ]; then
+        echo "ok: $bin kept for Homebrew source builds"
+    else
+        echo "MISSING after toolchain removal: $bin (Homebrew will refuse bottle-less formulae)"; fail=1
+    fi
+done
 echo "Remaining -devel packages: $(rpm -qa | grep -c -- -devel || true)"
 exit "$fail"

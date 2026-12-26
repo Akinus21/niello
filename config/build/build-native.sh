@@ -325,8 +325,18 @@ fi
 # Dec 10, 2026 toolchain removal and persist in /home/linuxbrew; the
 # Ally's Bazzite-carryover home ran its first Niello brew pass under
 # a compiler-less image and lost the whole app set.
+# Dec 26, 2026: the first exclusion attempt (c47047c) used
+# `grep -vxE 'glibc-devel|libstdc++-devel'` and still shipped
+# libstdc++-devel to the sweep: in an ERE pattern the name's `++`
+# are quantifiers, not literal plus signs, so the pattern never
+# matches the literal package name. CI proved it — libstdc++-devel
+# sat in the transaction's primary remove list, dnf took gcc-c++,
+# gcc and glibc-devel with it as dependents, and the survival
+# assertion below (correctly) failed all four variant builds.
+# Fixed strings only here (grep -F), never a regex, for any name
+# containing '+'.
 DEVEL=$(rpm -qa --queryformat '%{NAME}\n' | grep -- '-devel$' \
-    | grep -vxE 'glibc-devel|libstdc++-devel' || true)
+    | grep -vxF -e glibc-devel -e libstdc++-devel || true)
 echo "Removing toolchain and $(echo "$DEVEL" | grep -c . || true) -devel packages"
 # shellcheck disable=SC2086
 dnf remove -y --setopt=clean_requirements_on_remove=False \

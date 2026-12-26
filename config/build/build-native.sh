@@ -13,10 +13,12 @@
 #
 # Kept in runtime on purpose: gcc-c++, make, pkgconf (Homebrew source
 # builds may need a compiler; cut only when that is disproven) — and
-# glibc-devel + libstdc++-devel, because gcc Requires the first and
-# gcc-c++ Requires the second: sweeping them with the other -devel
-# packages takes the compiler out as a reverse dependency (this
-# actually happened, see the removal block below).
+# glibc-devel + libstdc++-devel + libxcrypt-devel, the compiler's
+# -devel requirement closure: gcc Requires glibc-devel, gcc-c++
+# Requires libstdc++-devel, and glibc-devel Requires libxcrypt-devel.
+# Sweeping any of them with the other -devel packages takes the
+# compiler out as a reverse dependency (this actually happened,
+# twice, see the removal block below).
 set -euo pipefail
 
 # ── Build deps: noctalia-greeter + noctalia + Duo + wl-kbptr ──────
@@ -335,8 +337,20 @@ fi
 # assertion below (correctly) failed all four variant builds.
 # Fixed strings only here (grep -F), never a regex, for any name
 # containing '+'.
+# The exclusion must cover the compiler's whole -devel requirement
+# closure, not just the two names gcc/gcc-c++ Require directly:
+# glibc-devel itself Requires libxcrypt-devel (glibc.spec, f44:
+# "Requires: libxcrypt-devel >= 4.0.0"), so a sweep that removes
+# libxcrypt-devel still drags glibc-devel, then gcc, then gcc-c++
+# out as dependents. That is exactly what the fixed-filter build
+# (251d08e) did in CI — 107 -devel removed, libstdc++-devel safe,
+# glibc-devel/gcc/gcc-c++ gone as dependents. Closure of the
+# installed keep-set (gcc + gcc-c++), -devel members only, verified
+# against the f44 specs: glibc-devel, libstdc++-devel,
+# libxcrypt-devel. (gcc-plugin-devel would add gmp/mpfr/libmpc
+# -devel, but it is not in this install set.)
 DEVEL=$(rpm -qa --queryformat '%{NAME}\n' | grep -- '-devel$' \
-    | grep -vxF -e glibc-devel -e libstdc++-devel || true)
+    | grep -vxF -e glibc-devel -e libstdc++-devel -e libxcrypt-devel || true)
 echo "Removing toolchain and $(echo "$DEVEL" | grep -c . || true) -devel packages"
 # shellcheck disable=SC2086
 dnf remove -y --setopt=clean_requirements_on_remove=False \

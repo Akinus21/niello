@@ -177,6 +177,33 @@ fn noctalia_msg(args: &[&str]) {
     let _ = cmd.status();
 }
 
+/// Text of the layer-change toast (spec 8.8 indicator,
+/// Dec 28, 2026). Pure so the wording is unit-testable.
+fn layer_osd_text(layer: u8) -> String {
+    if layer == 0 {
+        "Layer: Base".to_string()
+    } else {
+        format!("Layer {layer}: {}", tongs::mode::layer_name(layer))
+    }
+}
+
+/// Fire the layer-change toast the moment the layer changes.
+/// The daemon fires it itself rather than the handheld plugin:
+/// layer changes originate here (pad events), the plugin API
+/// has no D-Bus subscription for the service to react with,
+/// and its 5 s state poll would make the toast arrive seconds
+/// late. The plugin's poll still owns the persistent bar
+/// indicator (it reads layer/layer_name from `tongs state`).
+/// Same proven path as the plugin's own OSDs: `noctalia msg
+/// osd-show` against the shipped [osd] custom kind. Not fired
+/// for the reconciler's silent game-entry layer clear: the
+/// mode change to GAME is the visible transition there, and
+/// the bar drops the layer segment in game mode anyway.
+fn announce_layer(layer: u8) {
+    let text = layer_osd_text(layer);
+    noctalia_msg(&["osd-show", "layers", &text]);
+}
+
 // wvkbd 0.19.4 (the shipped COPR build) has no SIGRTMIN toggle:
 // SIGRTMIN kills it (verified on device Dec 22, 2026, exit
 // status 163 in the unit journal). Its real interface is
@@ -644,19 +671,23 @@ fn handle_l3_action(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, valu
             let signal = signal.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(X_HOLD_THRESHOLD);
-                let fired = match shared.lock() {
+                let (fired, entered) = match shared.lock() {
                     Ok(mut sh) => {
                         let past = sh.mode == Mode::Shell && sh.l3_hold.poll(Instant::now());
-                        if past && sh.layer == 0 {
+                        let entered = past && sh.layer == 0;
+                        if entered {
                             sh.layer = 1;
                         }
-                        past && sh.layer != 0
+                        (past && sh.layer != 0, entered)
                     }
-                    Err(_) => false,
+                    Err(_) => (false, false),
                 };
                 if fired {
                     eprintln!("tongs: keys layer: on (L3 hold)");
                     signal.bump();
+                    if entered {
+                        announce_layer(1);
+                    }
                 }
             });
         }
@@ -672,6 +703,48 @@ fn handle_l3_action(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, valu
             }
         }
     }
+}
+
+/// One ui_layer / ui_layer_next event (spec 8.8): ui_layer
+/// leaves the keys layers entirely (the keys profiles' L3),
+/// ui_layer_next advances one layer and wraps past the last
+/// back to base (the keys profiles' Menu). The reconciler
+/// performs the actual profile swap; this only moves the
+/// index, bumps it, and fires the layer-change toast. Returns
+/// true when the event was one of the two (consumed), whether
+/// or not it changed anything. Used by the InputPlumber
+/// watcher and by the OskEvent D-Bus verification hook, so the
+/// layer path can be exercised without a physical pad.
+fn handle_layer_event(
+    shared: &Arc<Mutex<Shared>>,
+    signal: &Arc<ReconSignal>,
+    event: &str,
+    value: f64,
+) -> bool {
+    if event != "ui_layer" && event != "ui_layer_next" {
+        return false;
+    }
+    if value >= 0.5 {
+        let changed_to = match shared.lock() {
+            Ok(mut sh) if sh.mode == Mode::Shell && sh.layer != 0 => {
+                sh.layer = if event == "ui_layer" {
+                    0
+                } else if sh.layer >= tongs::mode::MAX_LAYER {
+                    0
+                } else {
+                    sh.layer + 1
+                };
+                Some(sh.layer)
+            }
+            _ => None,
+        };
+        if let Some(layer) = changed_to {
+            eprintln!("tongs: keys layer: {event}");
+            signal.bump();
+            announce_layer(layer);
+        }
+    }
+    true
 }
 
 // ── InputPlumber DBus UI events (Guide / Quick / View / X) ──────
@@ -776,31 +849,10 @@ async fn watch_inputplumber_ui_events(
                 handle_l3_action(&shared, &signal, value);
                 continue;
             }
-            // Keys-layer navigation (spec 8.8): ui_layer leaves
-            // the layers entirely (the keys profiles' L3),
-            // ui_layer_next advances one layer and wraps past
-            // the last back to base (the keys profiles' Menu).
-            // The reconciler performs the actual profile swap.
-            if event == "ui_layer" || event == "ui_layer_next" {
-                if value >= 0.5 {
-                    let changed = match shared.lock() {
-                        Ok(mut sh) if sh.mode == Mode::Shell && sh.layer != 0 => {
-                            sh.layer = if event == "ui_layer" {
-                                0
-                            } else if sh.layer >= tongs::mode::MAX_LAYER {
-                                0
-                            } else {
-                                sh.layer + 1
-                            };
-                            true
-                        }
-                        _ => false,
-                    };
-                    if changed {
-                        eprintln!("tongs: keys layer: {event}");
-                        signal.bump();
-                    }
-                }
+            // Keys-layer navigation (spec 8.8): ui_layer /
+            // ui_layer_next, handled by the same function the
+            // OskEvent verification hook routes to.
+            if handle_layer_event(&shared, &signal, &event, value) {
                 continue;
             }
             // Catalogue actions (spec 8.7 amendment, Dec 25,
@@ -1407,6 +1459,21 @@ impl TongsService {
         }
     }
 
+    /// Active keys layer (spec 8.8): display name of the layer
+    /// index ("Base" at rest), or "unknown" if the state lock
+    /// is poisoned. The layer indicator's source of truth.
+    fn layer(&self) -> String {
+        match self.shared.lock() {
+            Ok(s) => tongs::mode::layer_name(s.layer).to_string(),
+            Err(_) => "unknown".to_string(),
+        }
+    }
+
+    /// Active keys layer index: 0 = base, 1..=4 = keys layers.
+    fn layer_index(&self) -> u8 {
+        self.shared.lock().map(|s| s.layer).unwrap_or(0)
+    }
+
     fn device_profile(&self) -> String {
         self.device.id.to_string()
     }
@@ -1450,14 +1517,22 @@ impl TongsService {
         osk_toggle(&self.shared, &self.recon);
     }
 
-    /// Verification hook for OSK step mode (spec 6.7 amendment):
-    /// feed one pad event (ui_action or ui_osk_*) into the same
-    /// dispatch the InputPlumber watcher uses, so the step-mode
-    /// path can be exercised without a physical pad. Remote input
-    /// injection cannot prove physical pad behaviour; this only
-    /// drives the daemon's own model and actuator.
+    /// Verification hook for OSK step mode (spec 6.7 amendment)
+    /// and the keys layers (spec 8.8): feed one pad event
+    /// (ui_action, ui_osk_*, ui_l3, ui_layer, ui_layer_next)
+    /// into the same dispatch the InputPlumber watcher uses, so
+    /// those paths can be exercised without a physical pad.
+    /// Remote input injection cannot prove physical pad
+    /// behaviour; this only drives the daemon's own dispatch.
     fn osk_event(&self, event: String, value: f64) {
-        handle_pad_osk_event(&self.shared, &self.recon, &event, value);
+        if handle_pad_osk_event(&self.shared, &self.recon, &event, value) {
+            return;
+        }
+        if event == "ui_l3" {
+            handle_l3_action(&self.shared, &self.recon, value);
+            return;
+        }
+        handle_layer_event(&self.shared, &self.recon, &event, value);
     }
 
     /// Arm press-to-capture (spec 8.7): writes the capture
@@ -1979,10 +2054,31 @@ fn run_state() -> anyhow::Result<()> {
         let v = text.trim().trim_start_matches("s ").trim_matches('"');
         Some(v.to_string())
     };
+    // Numeric companion to `get` for byte-typed replies
+    // (busctl prints e.g. `y 2`).
+    let get_num = |method: &str| -> Option<u8> {
+        let out = std::process::Command::new("busctl")
+            .args([
+                "--user", "call", "org.niello.Tongs", "/org/niello/Tongs",
+                "org.niello.Tongs", method,
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.split_whitespace().last()?.parse().ok()
+    };
     let dev = detect_current();
     let mut backend = PowerStationBackend::new();
     let st = backend.get_power_state().unwrap_or_default();
     println!("mode={}", get("Mode").unwrap_or_else(|| "unknown".into()));
+    // Keys layer (spec 8.8): empty when the daemon is not
+    // answering, so consumers leave their last known value
+    // alone instead of flapping to Base.
+    println!("layer={}", get_num("LayerIndex").map(|n| n.to_string()).unwrap_or_default());
+    println!("layer_name={}", get("Layer").unwrap_or_default());
     println!("device={}", dev.id);
     // The profile is derived from the wattage the hardware
     // actually reports, never from a name set earlier: the panel
@@ -2239,6 +2335,24 @@ mod tests {
             desired_profile(Mode::Game, 0, true),
             (InterceptMode::Pass, "niello-game")
         );
+    }
+
+    #[test]
+    fn layer_names_and_osd_text_match_the_mapping() {
+        // The indicator's names come from
+        // niello-shortcut-mapping-v1.md; pin them so a rename
+        // in one place cannot silently drift from the profiles.
+        assert_eq!(tongs::mode::layer_name(0), "Base");
+        assert_eq!(tongs::mode::layer_name(1), "Iron");
+        assert_eq!(tongs::mode::layer_name(2), "Windows");
+        assert_eq!(tongs::mode::layer_name(3), "System");
+        assert_eq!(tongs::mode::layer_name(4), "More");
+        // Out-of-range clamps to the deepest layer, like
+        // layer_profile.
+        assert_eq!(tongs::mode::layer_name(9), "More");
+        assert_eq!(layer_osd_text(0), "Layer: Base");
+        assert_eq!(layer_osd_text(1), "Layer 1: Iron");
+        assert_eq!(layer_osd_text(4), "Layer 4: More");
     }
 
     #[test]

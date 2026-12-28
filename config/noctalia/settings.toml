@@ -104,7 +104,7 @@ border_width    = 1.0
 margin_ends     = 0
 radius_top_left = 0
 radius_top_right = 0
-start           = ["launcher", "wallpaper", "status", "status_3", "status_4"]
+start           = ["launcher", "wallpaper", "status", "status_3", "status_4", "status_5"]
 center          = ["workspaces"]
 end             = ["tray", "group:g3", "clipboard", "widget", "group:g2", "group:g1", "session", "control-center"]
 
@@ -144,7 +144,12 @@ accordion_direction = "end"
 # widget and "widget" is the keymap widget — both come from the
 # community plugin source, so plugins.toml must enable
 # tordex/system-updater and blackbartblues/keymap or those two bar
-# slots render nothing.
+# slots render nothing. status_5 is the Niello Handheld status
+# widget (mode / keys layer / TDP): the handheld plugins.toml is
+# the only one that enables akinus/niello-handheld, so the slot
+# renders nothing on the other variants, exactly like status_2
+# and widget do where their plugins are absent (added Dec 28,
+# 2026 for the keys-layer indicator, spec 8.8).
 
 [widget.status]
 type       = "akinus/spraypaint:status"
@@ -158,6 +163,9 @@ type = "akinus/niello-startup-manager:status"
 
 [widget.status_4]
 type = "akinus/displays:status"
+
+[widget.status_5]
+type = "akinus/niello-handheld:status"
 
 [widget.widget]
 type = "blackbartblues/keymap:widget"

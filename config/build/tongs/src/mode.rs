@@ -86,6 +86,19 @@ pub const LAYER_PROFILES: [&str; 5] = [
 ];
 pub const MAX_LAYER: u8 = 4;
 
+/// Display names for the layer indices, aligned with
+/// LAYER_PROFILES (names from niello-shortcut-mapping-v1.md).
+/// Index 0 is the base shell profile; the layer indicator
+/// (bar widget + change toast, Dec 28, 2026) renders these so
+/// the name Gabriel sees always matches the profile Tongs
+/// actually holds.
+pub const LAYER_NAMES: [&str; 5] = ["Base", "Iron", "Windows", "System", "More"];
+
+/// Display name for a layer index (clamped to the known range).
+pub fn layer_name(layer: u8) -> &'static str {
+    LAYER_NAMES[(layer as usize).min(LAYER_NAMES.len() - 1)]
+}
+
 /// Profile for a layer index (clamped to the known range).
 pub fn layer_profile(layer: u8) -> &'static str {
     LAYER_PROFILES[(layer as usize).min(LAYER_PROFILES.len() - 1)]

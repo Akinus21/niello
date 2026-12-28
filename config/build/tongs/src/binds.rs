@@ -287,6 +287,14 @@ impl Target {
                 "ui_action" => "Backspace (hold: keyboard)".to_string(),
                 "ui_lock" => "Lock".to_string(),
                 "ui_screenshot" => "Screenshot".to_string(),
+                // L3 in the shell profile: Tongs splits the press
+                // into a CloseWindow tap and a hold that enters
+                // the keys layers (spec 8.8, Dec 28, 2026).
+                "ui_l3" => "Close window (hold: keys layer)".to_string(),
+                // In a keys layer: Menu advances to the next
+                // layer, L3 leaves the layers entirely.
+                "ui_layer_next" => "Next keys layer".to_string(),
+                "ui_layer" => "Leave keys layers".to_string(),
                 other => other.to_string(),
             },
             Target::Action(s) => match crate::actions::by_spec(s) {
@@ -690,6 +698,45 @@ pub fn load_effective(name: &str) -> Result<(Value, PathBuf)> {
     let doc: Value = serde_yaml::from_str(&text)
         .with_context(|| format!("parsing {}", path.display()))?;
     Ok((doc, path))
+}
+
+/// A minimal, valid profile document for `name`, used to seed a
+/// profile that has no file yet. The keys layer (spec 8.8) ships
+/// no profile in the image yet: the first `binds set --profile
+/// niello-keys` starts from this skeleton and save_user_profile
+/// writes the user copy InputPlumber then loads.
+pub fn empty_profile(name: &str) -> Value {
+    let mut doc = Mapping::new();
+    doc.insert(Value::String("version".into()), Value::Number(1.into()));
+    doc.insert(
+        Value::String("kind".into()),
+        Value::String("DeviceProfile".into()),
+    );
+    doc.insert(Value::String("name".into()), Value::String(name.into()));
+    doc.insert(
+        Value::String("description".into()),
+        Value::String(format!("Niello Handheld profile {name}")),
+    );
+    doc.insert(
+        Value::String("target_devices".into()),
+        Value::Sequence(vec![
+            Value::String("keyboard".into()),
+            Value::String("mouse".into()),
+        ]),
+    );
+    doc.insert(Value::String("mapping".into()), Value::Sequence(Vec::new()));
+    Value::Mapping(doc)
+}
+
+/// load_effective, except a profile with no file anywhere yet
+/// starts from empty_profile instead of erroring. The returned
+/// path is where a save would land (the user profile path).
+pub fn load_or_seed(name: &str) -> Result<(Value, PathBuf)> {
+    if effective_profile_path(name).exists() {
+        load_effective(name)
+    } else {
+        Ok((empty_profile(name), user_profile_path(name)))
+    }
 }
 
 /// Back up the currently effective profile, then write `doc` as

@@ -66,6 +66,26 @@ pub enum Action {
 
 pub const PROFILE_SHELL: &str = "niello-shell";
 pub const PROFILE_GAME: &str = "niello-game";
+/// The keys layers (spec 8.8, Dec 28, 2026): extra shell-mode
+/// profiles whose buttons are the desktop shortcut grid (Iron
+/// layer, window layer, system layer, more layer). A layer is
+/// not a Mode — the mode machine still arbitrates shell vs game;
+/// the layer only chooses WHICH shell profile the reconciler
+/// holds while in shell mode. Index 0 is the base shell
+/// profile; indices 1..=4 are the keys layers.
+pub const LAYER_PROFILES: [&str; 5] = [
+    "niello-shell",
+    "niello-keys",
+    "niello-keys2",
+    "niello-keys3",
+    "niello-keys4",
+];
+pub const MAX_LAYER: u8 = 4;
+
+/// Profile for a layer index (clamped to the known range).
+pub fn layer_profile(layer: u8) -> &'static str {
+    LAYER_PROFILES[(layer as usize).min(LAYER_PROFILES.len() - 1)]
+}
 pub const DEBOUNCE: Duration = Duration::from_millis(300);
 
 #[derive(Debug)]

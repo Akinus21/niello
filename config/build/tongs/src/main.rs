@@ -84,14 +84,26 @@ enum Cmd {
 enum BindsCmd {
     /// Print every control and its current binding (tab-separated
     /// rows for the plugin's keybind surface).
-    List,
+    List {
+        /// Profile to read (default: the shell profile). The
+        /// keys layer is `--profile niello-keys` (spec 8.8).
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Set a control's binding from a spec string
     /// (e.g. keyboard:KeyEnter, mouse:button:Left, dbus:ui_osk,
     /// gamepad:South, niri:FocusColumnLeft,
     /// noctalia:volume-up, chords joined with '+'), or clear
     /// it with the spec "none". The full action catalogue is
     /// `tongs binds actions`.
-    Set { control: String, spec: String },
+    Set {
+        control: String,
+        spec: String,
+        /// Profile to edit (default: the shell profile). The
+        /// keys layer is `--profile niello-keys` (spec 8.8).
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Print the bindable action catalogue (tab-separated
     /// spec / label / category rows for the plugin's keybind
     /// surface): the shell's own actions, every niri action,
@@ -364,6 +376,57 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
     }
 }
 
+/// One ui_l3 press or release (spec 8.8, Dec 28, 2026). The
+/// shell profile maps L3 to dbus ui_l3 and Tongs splits the
+/// press by duration, exactly like X: a release under the
+/// threshold closes the focused window (niri CloseWindow, the
+/// pad's answer to Mod+Backslash for windows like Iron that
+/// have no close button); holding past it enters the keys
+/// layer and swallows the release. Shell mode only.
+fn handle_l3_action(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, value: f64) {
+    if value >= 0.5 {
+        let armed = match shared.lock() {
+            Ok(mut sh) if sh.mode == Mode::Shell => {
+                sh.l3_hold.press(Instant::now());
+                true
+            }
+            _ => false,
+        };
+        if armed {
+            let shared = shared.clone();
+            let signal = signal.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(X_HOLD_THRESHOLD);
+                let fired = match shared.lock() {
+                    Ok(mut sh) => {
+                        let past = sh.mode == Mode::Shell && sh.l3_hold.poll(Instant::now());
+                        if past && sh.layer == 0 {
+                            sh.layer = 1;
+                        }
+                        past && sh.layer != 0
+                    }
+                    Err(_) => false,
+                };
+                if fired {
+                    eprintln!("tongs: keys layer: on (L3 hold)");
+                    signal.bump();
+                }
+            });
+        }
+    } else {
+        let (release, in_shell) = match shared.lock() {
+            Ok(mut sh) => (sh.l3_hold.release(), sh.mode == Mode::Shell),
+            Err(_) => (None, false),
+        };
+        if in_shell && release == Some(XRelease::Tap) {
+            match NiriClient::from_env().and_then(|n| n.close_window(None)) {
+                Ok(()) => eprintln!("tongs: bind action: niri:CloseWindow fired (L3 tap)"),
+                Err(e) => eprintln!("tongs: L3 tap close-window failed: {e}"),
+            }
+        }
+    }
+}
+
 // ── InputPlumber DBus UI events (Guide / Quick / View / X) ──────
 //
 // In shell mode the shell profile maps Guide to the dbus target
@@ -460,6 +523,39 @@ async fn watch_inputplumber_ui_events(
                 handle_x_action(&shared, value);
                 continue;
             }
+            // L3 is the same shape (tap = close window, hold =
+            // keys layer); see handle_l3_action (spec 8.8).
+            if event == "ui_l3" {
+                handle_l3_action(&shared, &signal, value);
+                continue;
+            }
+            // Keys-layer navigation (spec 8.8): ui_layer leaves
+            // the layers entirely (the keys profiles' L3),
+            // ui_layer_next advances one layer and wraps past
+            // the last back to base (the keys profiles' Menu).
+            // The reconciler performs the actual profile swap.
+            if event == "ui_layer" || event == "ui_layer_next" {
+                if value >= 0.5 {
+                    let changed = match shared.lock() {
+                        Ok(mut sh) if sh.mode == Mode::Shell && sh.layer != 0 => {
+                            sh.layer = if event == "ui_layer" {
+                                0
+                            } else if sh.layer >= tongs::mode::MAX_LAYER {
+                                0
+                            } else {
+                                sh.layer + 1
+                            };
+                            true
+                        }
+                        _ => false,
+                    };
+                    if changed {
+                        eprintln!("tongs: keys layer: {event}");
+                        signal.bump();
+                    }
+                }
+                continue;
+            }
             // Catalogue actions (spec 8.7 amendment, Dec 25,
             // 2026): a control bound to a niri action or a
             // Noctalia command rides as a DBus target with the
@@ -539,6 +635,17 @@ struct Shared {
     /// X hold detector (spec 6.7 as amended Dec 24, 2026), fed
     /// by ui_action presses/releases in the event watcher.
     x_hold: XHold,
+    /// Keys layer index (spec 8.8, Dec 28, 2026): 0 is the
+    /// base shell profile; 1..=MAX_LAYER are the keys layers.
+    /// While the mode is Shell, the reconciler holds
+    /// LAYER_PROFILES[layer]. Set by an L3 hold (ui_l3),
+    /// advanced by ui_layer_next, cleared by ui_layer or by
+    /// entering game mode.
+    layer: u8,
+    /// L3 hold detector, same press/poll/release machinery as
+    /// X: tap closes the focused window, hold enters the keys
+    /// layer. Fed by ui_l3 presses/releases.
+    l3_hold: XHold,
 }
 
 struct DaemonCore {
@@ -561,8 +668,11 @@ impl DaemonCore {
                     // profile on its own: since the shell-mode
                     // correction both modes apply PASS. The state
                     // machine's current mode is the source of truth
-                    // for the (intercept, profile) pair.
-                    let (mode, profile_name) = desired_for_mode(self.sm.mode());
+                    // for the (intercept, profile) pair, with the
+                    // keys layer choosing the shell profile.
+                    let layer = self.shared.lock().map(|s| s.layer).unwrap_or(0);
+                    let (mode, profile_name) =
+                        desired_profile(self.sm.mode(), layer);
                     let profile = profile_path(profile_name);
                     match self.ip.apply_mode(mode, &profile) {
                         Ok(0) => {
@@ -738,6 +848,16 @@ fn desired_for_mode(mode: Mode) -> (InterceptMode, &'static str) {
     }
 }
 
+/// Desired profile with the keys layer (spec 8.8) applied: the
+/// layer only exists inside shell mode, where it swaps which
+/// shell profile is held. Game mode ignores (and clears) it.
+fn desired_profile(mode: Mode, layer: u8) -> (InterceptMode, &'static str) {
+    match mode {
+        Mode::Shell => (InterceptMode::Pass, tongs::mode::layer_profile(layer)),
+        Mode::Game => desired_for_mode(mode),
+    }
+}
+
 /// Generation counter + condvar the D-Bus watcher bumps to wake
 /// the reconciler early.
 struct ReconSignal {
@@ -801,6 +921,20 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
             }
             Err(_) => false,
         };
+        // Keys layer (spec 8.8): below capture, above the mode
+        // profile. Entering game mode clears it — the layer is a
+        // shell concept, and a stale layer must not greet the
+        // user on the next shell entry.
+        let layer = match shared.lock() {
+            Ok(mut sh) => {
+                if mode == Mode::Game && sh.layer != 0 {
+                    sh.layer = 0;
+                    eprintln!("tongs: keys layer: cleared on game entry");
+                }
+                sh.layer
+            }
+            Err(_) => 0,
+        };
         let (want, profile_name, profile);
         if capturing {
             want = InterceptMode::Pass;
@@ -809,7 +943,7 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
                 .to_string_lossy()
                 .into_owned();
         } else {
-            let (w, name) = desired_for_mode(mode);
+            let (w, name) = desired_profile(mode, layer);
             want = w;
             profile_name = name;
             profile = profile_path(name);
@@ -1158,6 +1292,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         capture: tongs::binds::CaptureState::default(),
         launcher: LauncherPairing::default(),
         x_hold: XHold::default(),
+        layer: 0,
+        l3_hold: XHold::default(),
     }));
     let core_shared = shared.clone();
     let recon_shared = shared.clone();
@@ -1309,8 +1445,9 @@ fn run_binds(cmd: BindsCmd) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        BindsCmd::List => {
-            let (doc, _path) = binds::load_effective(binds::SHELL_PROFILE)?;
+        BindsCmd::List { profile } => {
+            let profile = profile.as_deref().unwrap_or(binds::SHELL_PROFILE);
+            let (doc, _path) = binds::load_or_seed(profile)?;
             for c in binds::CONTROLS {
                 let targets = binds::binding_of(&doc, c);
                 let kind = match c.source {
@@ -1332,7 +1469,12 @@ fn run_binds(cmd: BindsCmd) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        BindsCmd::Set { control, spec } => {
+        BindsCmd::Set {
+            control,
+            spec,
+            profile,
+        } => {
+            let profile_name = profile.as_deref().unwrap_or(binds::SHELL_PROFILE);
             let c = binds::control(&control).ok_or_else(|| {
                 anyhow::anyhow!(
                     "unknown control {control}; known: {}",
@@ -1359,19 +1501,19 @@ fn run_binds(cmd: BindsCmd) -> anyhow::Result<()> {
                 spec
             };
             let targets = binds::parse_binding(&spec)?;
-            let (mut doc, _) = binds::load_effective(binds::SHELL_PROFILE)?;
+            let (mut doc, _) = binds::load_or_seed(profile_name)?;
             binds::set_binding(&mut doc, c, targets.clone())?;
-            let path = binds::save_user_profile(binds::SHELL_PROFILE, &doc)?;
-            // Live-reload only when the shell profile is the one
-            // loaded; in game mode the file persists and the
-            // daemon's normal apply picks it up on the next shell
-            // entry. The reconciler cannot see this change itself:
-            // the profile NAME does not change.
+            let path = binds::save_user_profile(profile_name, &doc)?;
+            // Live-reload only when the edited profile is the one
+            // loaded; otherwise the file persists and the
+            // daemon's normal apply picks it up when that profile
+            // next becomes active. The reconciler cannot see this
+            // change itself: the profile NAME does not change.
             let ip = InputPlumber::new();
             let mut reloaded = false;
             if let Ok(devices) = ip.composite_devices() {
                 for d in &devices {
-                    if ip.get_profile_name(d).as_deref() == Some(binds::SHELL_PROFILE) {
+                    if ip.get_profile_name(d).as_deref() == Some(profile_name) {
                         ip.apply_to_device(d, InterceptMode::Pass, &path.to_string_lossy())?;
                         reloaded = true;
                     }
@@ -1727,6 +1869,37 @@ mod tests {
             Some(UiAction::Screenshot)
         );
         assert_eq!(ui_event_action("ui_lock", 0.0), None);
+    }
+
+    #[test]
+    fn keys_layer_only_swaps_the_shell_profile() {
+        // Base shell and game are untouched by the layer.
+        assert_eq!(
+            desired_profile(Mode::Shell, 0),
+            (InterceptMode::Pass, "niello-shell")
+        );
+        assert_eq!(
+            desired_profile(Mode::Game, 0),
+            (InterceptMode::Pass, "niello-game")
+        );
+        // Each layer index picks its shell profile, never the
+        // game one, and out-of-range indices clamp to the last.
+        assert_eq!(
+            desired_profile(Mode::Shell, 1),
+            (InterceptMode::Pass, "niello-keys")
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 4),
+            (InterceptMode::Pass, "niello-keys4")
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 9),
+            (InterceptMode::Pass, "niello-keys4")
+        );
+        assert_eq!(
+            desired_profile(Mode::Game, 3),
+            (InterceptMode::Pass, "niello-game")
+        );
     }
 
     #[test]

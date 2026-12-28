@@ -66,6 +66,10 @@ pub enum Action {
 
 pub const PROFILE_SHELL: &str = "niello-shell";
 pub const PROFILE_GAME: &str = "niello-game";
+/// The OSK step-mode profile (spec 6.7 amendment): held by the
+/// reconciler while the OSK is shown and step mode is engaged,
+/// above the keys layer and the mode profile, below capture.
+pub const PROFILE_OSK: &str = "niello-osk";
 /// The keys layers (spec 8.8, Dec 28, 2026): extra shell-mode
 /// profiles whose buttons are the desktop shortcut grid (Iron
 /// layer, window layer, system layer, more layer). A layer is

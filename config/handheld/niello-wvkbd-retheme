@@ -28,7 +28,7 @@ rm -f "$HOME/.config/systemd/user/wvkbd.service.d/override.conf"
 {
   echo "[Service]"
   echo "ExecStart="
-  echo "ExecStart=$BIN --hidden --bg $BG --fg $FG --fg-sp $FGSP --press $PRESS --press-sp $PRESSP --text $TEXT --text-sp $TEXTSP"
+  echo "ExecStart=$BIN --hidden -L 132 --bg $BG --fg $FG --fg-sp $FGSP --press $PRESS --press-sp $PRESSP --text $TEXT --text-sp $TEXTSP"
 } > "$DROPIN"
 systemctl --user daemon-reload
 systemctl --user restart wvkbd.service

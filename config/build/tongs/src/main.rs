@@ -23,6 +23,7 @@ use tongs::inputplumber::{InputPlumber, InterceptMode, ReconcileOutcome};
 use tongs::launch::GamescopePreset;
 use tongs::mode::{Action, Event, Mode, StateMachine};
 use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace};
+use tongs::osk::{Dir, Effect, OskState};
 use tongs::pin::{AttemptOutcome, AttemptState, PinVerifier};
 use tongs::profile::OverrideTable;
 
@@ -208,8 +209,72 @@ fn set_osk(show: bool) {
     }
 }
 
-fn toggle_osk() {
-    set_osk(!osk_shown());
+/// Execute the OSK model's effects (spec 6.7 amendment):
+/// pointer hops and clicks go through the virtual-pointer
+/// actuator (the output extent is the one captured at show
+/// time), key synthesis through wtype.
+fn exec_osk_effects(effects: Vec<Effect>, extent: (u32, u32)) {
+    for e in effects {
+        match e {
+            Effect::MoveTo(x, y) => tongs::vpointer::move_to(extent, x, y),
+            Effect::Click => tongs::vpointer::click(),
+            Effect::Key(k) => send_key(k),
+        }
+    }
+}
+
+/// Show or hide the OSK and drive step mode with it (spec
+/// 6.7.4). Every daemon show/hide path goes through here so the
+/// model, the OSK_SHOWN flag and the reconciler never disagree:
+/// on show, the grid rectangle is computed from the niri
+/// Outputs reply and the pointer actuator is probed; step mode
+/// engages only when both succeed. On hide, step state clears.
+/// The reconciler is bumped so the profile swap lands
+/// immediately.
+fn osk_set(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, show: bool) {
+    if show == osk_shown() {
+        return;
+    }
+    if show {
+        set_osk(true);
+        let height = shared
+            .lock()
+            .map(|s| s.osk_height)
+            .unwrap_or(tongs::osk::DEFAULT_OSK_HEIGHT);
+        let (rect, extent) = match NiriClient::from_env()
+            .and_then(|n| n.outputs())
+            .ok()
+            .and_then(|o| tongs::osk::osk_rect(&o, height))
+        {
+            Some((r, size)) => (Some(r), size),
+            None => (None, (0, 0)),
+        };
+        let probe_ok = rect.is_some() && tongs::vpointer::probe(extent);
+        let (effects, engaged) = match shared.lock() {
+            Ok(mut sh) => {
+                sh.osk_extent = extent;
+                let fx = sh.osk.on_show(rect, probe_ok);
+                (fx, sh.osk.step_active)
+            }
+            Err(_) => (Vec::new(), false),
+        };
+        eprintln!(
+            "tongs: osk: shown; step mode {}",
+            if engaged { "engaged" } else { "off (probe or outputs)" }
+        );
+        exec_osk_effects(effects, extent);
+    } else {
+        set_osk(false);
+        if let Ok(mut sh) = shared.lock() {
+            sh.osk.on_hide();
+        }
+        eprintln!("tongs: osk: hidden");
+    }
+    signal.bump();
+}
+
+fn osk_toggle(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>) {
+    osk_set(shared, signal, !osk_shown());
 }
 
 /// Open/close state for the stock Noctalia launcher and its OSK
@@ -249,7 +314,7 @@ impl LauncherPairing {
 /// Guide press: toggle the stock Noctalia launcher, paired with
 /// the OSK as described on LauncherPairing. Explicit panel-open /
 /// panel-close (not panel-toggle) because Tongs owns the state.
-fn toggle_stock_launcher(shared: &Arc<Mutex<Shared>>) {
+fn toggle_stock_launcher(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>) {
     let step = match shared.lock() {
         Ok(mut sh) => sh.launcher.toggle(osk_shown()),
         Err(_) => return,
@@ -258,38 +323,40 @@ fn toggle_stock_launcher(shared: &Arc<Mutex<Shared>>) {
         LauncherToggle::Open { show_osk } => {
             noctalia_msg(&["panel-open", "launcher"]);
             if show_osk {
-                set_osk(true);
+                osk_set(shared, signal, true);
             }
         }
         LauncherToggle::Close { hide_osk } => {
             noctalia_msg(&["panel-close", "launcher"]);
             if hide_osk {
-                set_osk(false);
+                osk_set(shared, signal, false);
             }
         }
     }
 }
 
-/// Synthesize a Backspace tap with wtype (a virtual-keyboard
+/// Synthesize one key tap with wtype (a virtual-keyboard
 /// client, like wvkbd). InputPlumber's SendEvent is polkit-blocked
 /// for the daemon's own use, and the shell profile no longer maps
-/// X to a key at all (see XHold), so the tap half of X lives here.
+/// X to a key at all, so X's Backspace and the OSK model's
+/// synthesized keys (Return, Space, caret arrows) live here.
 /// Keysym spelling verified on device Dec 24, 2026: "BackSpace"
 /// (the launcher search test deleted exactly one character).
-fn send_backspace() {
+fn send_key(keysym: &str) {
     let _ = std::process::Command::new("wtype")
-        .args(["-k", "BackSpace"])
+        .args(["-k", keysym])
         .status();
 }
 
-/// Hold detection for X (spec 6.7 as amended Dec 24, 2026).
-/// InputPlumber 0.86.1 has no long-press concept, so the shell
-/// profile maps X to dbus ui_action and Tongs splits the press by
-/// duration: a release under the threshold is a Backspace tap
-/// (synthesized with wtype); holding past it toggles the OSK and
-/// swallows the release. The accepted tradeoff is that
-/// hold-X-to-repeat-delete no longer exists. Pure and
-/// unit-testable; the watcher supplies the clock and the timer.
+/// Hold detection for L3 (spec 8.8, Dec 28, 2026). InputPlumber
+/// 0.86.1 has no long-press concept, so the shell profile maps L3
+/// to dbus ui_l3 and Tongs splits the press by duration: a release
+/// under the threshold is the tap action; holding past it fires
+/// once and swallows the release. (X used this machinery until
+/// the OSK amendment; X's tap/hold semantics now live in the OSK
+/// model, which never lets a hold toggle the keyboard — Q5.)
+/// Pure and unit-testable; the watcher supplies the clock and the
+/// timer.
 const X_HOLD_THRESHOLD: Duration = Duration::from_millis(450);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,41 +405,122 @@ impl XHold {
     }
 }
 
-/// One ui_action press or release from the shell profile's X
-/// mapping. Shell mode only: in game mode the game profile maps
-/// West to the pad itself and ui_action does not arrive.
+/// One ui_action press or release: X in the shell, keys and OSK
+/// profiles. The OSK model owns the semantics (spec 6.7
+/// amendment): a tap is a Backspace in both modes; while the OSK
+/// is up, holding past the repeat delay repeats Backspace (driven
+/// by the daemon tick); in shell mode a hold does nothing. X
+/// never shows or hides the OSK (Q5). Shell mode only: in game
+/// mode the game profile maps West to the pad itself and
+/// ui_action does not arrive.
 fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
+    let now = Instant::now();
     if value >= 0.5 {
-        let armed = match shared.lock() {
-            Ok(mut sh) if sh.mode == Mode::Shell => {
-                sh.x_hold.press(Instant::now());
-                true
+        if let Ok(mut sh) = shared.lock() {
+            if sh.mode == Mode::Shell {
+                sh.osk.x_press(now);
             }
-            _ => false,
-        };
-        if armed {
-            let shared = shared.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(X_HOLD_THRESHOLD);
-                let fired = match shared.lock() {
-                    Ok(mut sh) => {
-                        sh.mode == Mode::Shell && sh.x_hold.poll(Instant::now())
-                    }
-                    Err(_) => false,
-                };
-                if fired {
-                    toggle_osk();
-                }
-            });
         }
     } else {
-        let (release, in_shell) = match shared.lock() {
-            Ok(mut sh) => (sh.x_hold.release(), sh.mode == Mode::Shell),
-            Err(_) => (None, false),
+        let (effects, extent) = match shared.lock() {
+            Ok(mut sh) if sh.mode == Mode::Shell => {
+                (sh.osk.x_release(now), sh.osk_extent)
+            }
+            _ => (Vec::new(), (0, 0)),
         };
-        if in_shell && release == Some(XRelease::Tap) {
-            send_backspace();
+        exec_osk_effects(effects, extent);
+    }
+}
+
+/// One ui_osk_* event from the niello-osk profile (spec 6.7
+/// amendment): direction events carry presses and releases (the
+/// model steps on the rising edge and repeats via the tick);
+/// the button actions fire on the press edge. Dismiss is an
+/// action on the daemon, not a model effect.
+fn handle_osk_event(
+    shared: &Arc<Mutex<Shared>>,
+    signal: &Arc<ReconSignal>,
+    event: &str,
+    value: f64,
+) {
+    let now = Instant::now();
+    let press = value >= 0.5;
+    if event == "ui_osk_dismiss" {
+        if press {
+            osk_set(shared, signal, false);
         }
+        return;
+    }
+    let (effects, extent) = match shared.lock() {
+        Ok(mut sh) => {
+            let fx = match event {
+                "ui_osk_up" => sh.osk.direction_event(Dir::Up, value, now),
+                "ui_osk_down" => sh.osk.direction_event(Dir::Down, value, now),
+                "ui_osk_left" => sh.osk.direction_event(Dir::Left, value, now),
+                "ui_osk_right" => sh.osk.direction_event(Dir::Right, value, now),
+                "ui_osk_confirm" => {
+                    if press { sh.osk.confirm() } else { Vec::new() }
+                }
+                "ui_osk_shift" => {
+                    if press { sh.osk.shift() } else { Vec::new() }
+                }
+                "ui_osk_enter" => {
+                    if press { sh.osk.enter() } else { Vec::new() }
+                }
+                "ui_osk_space" => {
+                    if press { sh.osk.space() } else { Vec::new() }
+                }
+                "ui_osk_layer" => {
+                    if press { sh.osk.layer_key() } else { Vec::new() }
+                }
+                "ui_osk_caret_left" => {
+                    if press {
+                        sh.osk.caret_press(true, now)
+                    } else {
+                        sh.osk.caret_release(true);
+                        Vec::new()
+                    }
+                }
+                "ui_osk_caret_right" => {
+                    if press {
+                        sh.osk.caret_press(false, now)
+                    } else {
+                        sh.osk.caret_release(false);
+                        Vec::new()
+                    }
+                }
+                _ => Vec::new(),
+            };
+            (fx, sh.osk_extent)
+        }
+        Err(_) => return,
+    };
+    exec_osk_effects(effects, extent);
+    // A confirm can suspend step mode (the Emoji key leaves the
+    // modelled layers); bump so the reconciler restores the
+    // layer/mode profile even though the OSK is still up.
+    signal.bump();
+}
+
+/// Route one pad event into the OSK machinery: ui_action (X)
+/// and every ui_osk_* event. Returns true when the event was
+/// consumed. Used by the InputPlumber watcher and by the
+/// daemon's OskEvent D-Bus method, which exists so the step-mode
+/// path can be exercised and verified without a physical pad.
+fn handle_pad_osk_event(
+    shared: &Arc<Mutex<Shared>>,
+    signal: &Arc<ReconSignal>,
+    event: &str,
+    value: f64,
+) -> bool {
+    if event == "ui_action" {
+        handle_x_action(shared, value);
+        true
+    } else if event.starts_with("ui_osk_") {
+        handle_osk_event(shared, signal, event, value);
+        true
+    } else {
+        false
     }
 }
 
@@ -517,10 +665,10 @@ async fn watch_inputplumber_ui_events(
                 signal.bump();
                 continue;
             }
-            // X is a press/release pair (tap = Backspace, hold =
-            // OSK), not a press-only action; see handle_x_action.
-            if event == "ui_action" {
-                handle_x_action(&shared, value);
+            // X (ui_action) and the OSK step-mode events
+            // (ui_osk_*) are press/release pairs routed into
+            // the OSK machinery; see handle_pad_osk_event.
+            if handle_pad_osk_event(&shared, &signal, &event, value) {
                 continue;
             }
             // L3 is the same shape (tap = close window, hold =
@@ -568,11 +716,13 @@ async fn watch_inputplumber_ui_events(
                 continue;
             }
             match ui_event_action(&event, value) {
-                Some(UiAction::OpenLauncher) => toggle_stock_launcher(&shared),
+                Some(UiAction::OpenLauncher) => {
+                    toggle_stock_launcher(&shared, &signal)
+                }
                 Some(UiAction::OpenQuickSettings) => {
                     noctalia_panel_toggle("akinus/niello-handheld:quick")
                 }
-                Some(UiAction::ToggleOsk) => toggle_osk(),
+                Some(UiAction::ToggleOsk) => osk_toggle(&shared, &signal),
                 Some(UiAction::Lock) => {
                     let _ = std::process::Command::new("loginctl")
                         .args(["lock-session"])
@@ -632,9 +782,16 @@ struct Shared {
     /// amended Dec 24, 2026), driven by Guide presses and the
     /// OpenLauncher DBus method.
     launcher: LauncherPairing,
-    /// X hold detector (spec 6.7 as amended Dec 24, 2026), fed
-    /// by ui_action presses/releases in the event watcher.
-    x_hold: XHold,
+    /// OSK step-mode model (spec 6.7 amendment): visibility,
+    /// grid position, layer, repeat timers and X's tap/hold
+    /// semantics, fed by ui_action and ui_osk_* events.
+    osk: OskState,
+    /// Logical size of the output the OSK sits on, captured at
+    /// show time; the pointer actuator's motion extent.
+    osk_extent: (u32, u32),
+    /// Pinned OSK height from the override table ([osk] in
+    /// tongs.toml; default 132, spec 6.7.3).
+    osk_height: u32,
     /// Keys layer index (spec 8.8, Dec 28, 2026): 0 is the
     /// base shell profile; 1..=MAX_LAYER are the keys layers.
     /// While the mode is Shell, the reconciler holds
@@ -670,9 +827,13 @@ impl DaemonCore {
                     // machine's current mode is the source of truth
                     // for the (intercept, profile) pair, with the
                     // keys layer choosing the shell profile.
-                    let layer = self.shared.lock().map(|s| s.layer).unwrap_or(0);
+                    let (layer, osk_active) = self
+                        .shared
+                        .lock()
+                        .map(|s| (s.layer, s.osk.step_active))
+                        .unwrap_or((0, false));
                     let (mode, profile_name) =
-                        desired_profile(self.sm.mode(), layer);
+                        desired_profile(self.sm.mode(), layer, osk_active);
                     let profile = profile_path(profile_name);
                     match self.ip.apply_mode(mode, &profile) {
                         Ok(0) => {
@@ -848,12 +1009,26 @@ fn desired_for_mode(mode: Mode) -> (InterceptMode, &'static str) {
     }
 }
 
-/// Desired profile with the keys layer (spec 8.8) applied: the
-/// layer only exists inside shell mode, where it swaps which
-/// shell profile is held. Game mode ignores (and clears) it.
-fn desired_profile(mode: Mode, layer: u8) -> (InterceptMode, &'static str) {
+/// Desired profile with the keys layer (spec 8.8) and the OSK
+/// step-mode profile (spec 6.7 amendment) applied. Precedence
+/// inside shell mode: osk (while shown and step mode engaged)
+/// above the keys layer above the base shell profile; the layer
+/// index itself is untouched by an OSK show, so hiding the OSK
+/// restores exactly the profile that was desired before. Game
+/// mode ignores both (and clears the layer).
+fn desired_profile(
+    mode: Mode,
+    layer: u8,
+    osk_active: bool,
+) -> (InterceptMode, &'static str) {
     match mode {
-        Mode::Shell => (InterceptMode::Pass, tongs::mode::layer_profile(layer)),
+        Mode::Shell => {
+            if osk_active {
+                (InterceptMode::Pass, tongs::mode::PROFILE_OSK)
+            } else {
+                (InterceptMode::Pass, tongs::mode::layer_profile(layer))
+            }
+        }
         Mode::Game => desired_for_mode(mode),
     }
 }
@@ -935,6 +1110,14 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
             }
             Err(_) => 0,
         };
+        // OSK step mode (spec 6.7 amendment): below capture,
+        // above the keys layer. The layer index is deliberately
+        // NOT cleared by an OSK show, so hiding the OSK restores
+        // the layer (or base) profile that was desired before.
+        let osk_active = shared
+            .lock()
+            .map(|s| s.osk.step_active)
+            .unwrap_or(false);
         let (want, profile_name, profile);
         if capturing {
             want = InterceptMode::Pass;
@@ -943,7 +1126,7 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
                 .to_string_lossy()
                 .into_owned();
         } else {
-            let (w, name) = desired_profile(mode, layer);
+            let (w, name) = desired_profile(mode, layer, osk_active);
             want = w;
             profile_name = name;
             profile = profile_path(name);
@@ -1152,7 +1335,7 @@ impl TongsService {
     }
 
     fn open_launcher(&self) {
-        toggle_stock_launcher(&self.shared);
+        toggle_stock_launcher(&self.shared, &self.recon);
     }
 
     fn open_quick_settings(&self) {
@@ -1160,7 +1343,17 @@ impl TongsService {
     }
 
     fn toggle_osk(&self) {
-        toggle_osk();
+        osk_toggle(&self.shared, &self.recon);
+    }
+
+    /// Verification hook for OSK step mode (spec 6.7 amendment):
+    /// feed one pad event (ui_action or ui_osk_*) into the same
+    /// dispatch the InputPlumber watcher uses, so the step-mode
+    /// path can be exercised without a physical pad. Remote input
+    /// injection cannot prove physical pad behaviour; this only
+    /// drives the daemon's own model and actuator.
+    fn osk_event(&self, event: String, value: f64) {
+        handle_pad_osk_event(&self.shared, &self.recon, &event, value);
     }
 
     /// Arm press-to-capture (spec 8.7): writes the capture
@@ -1291,13 +1484,16 @@ async fn run_daemon() -> anyhow::Result<()> {
         tdp_profile_name: "performance".to_string(),
         capture: tongs::binds::CaptureState::default(),
         launcher: LauncherPairing::default(),
-        x_hold: XHold::default(),
+        osk: OskState::new(),
+        osk_extent: (0, 0),
+        osk_height: load_overrides().osk_height(),
         layer: 0,
         l3_hold: XHold::default(),
     }));
     let core_shared = shared.clone();
     let recon_shared = shared.clone();
     let ui_shared = shared.clone();
+    let tick_shared = shared.clone();
     let recon_signal = Arc::new(ReconSignal::new());
     std::thread::spawn(move || {
         let mut core = DaemonCore {
@@ -1323,6 +1519,19 @@ async fn run_daemon() -> anyhow::Result<()> {
         .build()
         .await?;
     tokio::spawn(watch_inputplumber_ui_events(ui_shared, recon_signal.clone()));
+    // OSK repeat ticker (spec 6.7 amendment): drives the model's
+    // hold-to-repeat timers (direction stepping, X Backspace,
+    // caret bumpers) on a 20 ms cadence.
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(20));
+        let (effects, extent) = match tick_shared.lock() {
+            Ok(mut sh) => (sh.osk.tick(Instant::now()), sh.osk_extent),
+            Err(_) => continue,
+        };
+        if !effects.is_empty() {
+            exec_osk_effects(effects, extent);
+        }
+    });
     // The reconciler keeps every composite device on the current
     // mode's profile + intercept, retrying until a device exists
     // and re-applying when one is (re)created; the signal watcher
@@ -1875,29 +2084,54 @@ mod tests {
     fn keys_layer_only_swaps_the_shell_profile() {
         // Base shell and game are untouched by the layer.
         assert_eq!(
-            desired_profile(Mode::Shell, 0),
+            desired_profile(Mode::Shell, 0, false),
             (InterceptMode::Pass, "niello-shell")
         );
         assert_eq!(
-            desired_profile(Mode::Game, 0),
+            desired_profile(Mode::Game, 0, false),
             (InterceptMode::Pass, "niello-game")
         );
         // Each layer index picks its shell profile, never the
         // game one, and out-of-range indices clamp to the last.
         assert_eq!(
-            desired_profile(Mode::Shell, 1),
+            desired_profile(Mode::Shell, 1, false),
             (InterceptMode::Pass, "niello-keys")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 4),
+            desired_profile(Mode::Shell, 4, false),
             (InterceptMode::Pass, "niello-keys4")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 9),
+            desired_profile(Mode::Shell, 9, false),
             (InterceptMode::Pass, "niello-keys4")
         );
         assert_eq!(
-            desired_profile(Mode::Game, 3),
+            desired_profile(Mode::Game, 3, false),
+            (InterceptMode::Pass, "niello-game")
+        );
+    }
+
+    #[test]
+    fn osk_profile_sits_above_the_keys_layer() {
+        // While step mode is engaged the OSK profile wins over
+        // any keys layer; the layer index is preserved, so with
+        // the OSK gone the same layer is desired again (spec
+        // 6.7 amendment composition with spec 8.8).
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, true),
+            (InterceptMode::Pass, "niello-osk")
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 2, true),
+            (InterceptMode::Pass, "niello-osk")
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 2, false),
+            (InterceptMode::Pass, "niello-keys2")
+        );
+        // Game mode ignores the OSK term entirely.
+        assert_eq!(
+            desired_profile(Mode::Game, 0, true),
             (InterceptMode::Pass, "niello-game")
         );
     }

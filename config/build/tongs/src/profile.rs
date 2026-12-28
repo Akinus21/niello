@@ -25,15 +25,26 @@ pub struct AppOverride {
     pub gamescope: Option<bool>,
 }
 
+/// OSK settings (spec 6.7.3): the pinned wvkbd height, shared
+/// by the wvkbd unit's `-L` flag and Tongs' grid model. In
+/// tongs.toml as `[osk] height = 132`.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OskSettings {
+    pub height: Option<u32>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct TableFile {
     apps: BTreeMap<String, AppOverride>,
+    osk: OskSettings,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct OverrideTable {
     apps: BTreeMap<String, AppOverride>,
+    osk_height: Option<u32>,
 }
 
 impl OverrideTable {
@@ -54,7 +65,8 @@ impl OverrideTable {
     }
 
     /// Load the shipped defaults, then merge a user file over them
-    /// (user entries replace shipped entries per app-id).
+    /// (user entries replace shipped entries per app-id; the
+    /// user's [osk] height replaces the shipped one).
     pub fn load(shipped: Option<&Path>, user: Option<&Path>) -> anyhow::Result<Self> {
         let mut table = OverrideTable::default();
         for path in [shipped, user].into_iter().flatten() {
@@ -64,6 +76,9 @@ impl OverrideTable {
                 for (k, v) in parsed.apps {
                     table.apps.insert(k, v);
                 }
+                if parsed.osk.height.is_some() {
+                    table.osk_height = parsed.osk.height;
+                }
             }
         }
         Ok(table)
@@ -71,7 +86,18 @@ impl OverrideTable {
 
     pub fn from_toml_str(text: &str) -> anyhow::Result<Self> {
         let parsed: TableFile = toml::from_str(text)?;
-        Ok(OverrideTable { apps: parsed.apps })
+        Ok(OverrideTable {
+            apps: parsed.apps,
+            osk_height: parsed.osk.height,
+        })
+    }
+
+    /// The pinned OSK height (spec 6.7.3): the [osk] setting
+    /// when configured, else the built-in default, which the
+    /// shipped tongs-defaults.toml also states.
+    pub fn osk_height(&self) -> u32 {
+        self.osk_height
+            .unwrap_or(crate::osk::DEFAULT_OSK_HEIGHT)
     }
 }
 
@@ -116,6 +142,14 @@ pointer_sensitivity = 1.5
         let ov = t.lookup("a.b").unwrap();
         assert!(ov.force_shell);
         assert!(!ov.force_game);
+    }
+
+    #[test]
+    fn osk_height_defaults_and_overrides() {
+        let t = OverrideTable::from_toml_str("").unwrap();
+        assert_eq!(t.osk_height(), crate::osk::DEFAULT_OSK_HEIGHT);
+        let t = OverrideTable::from_toml_str("[osk]\nheight = 150\n").unwrap();
+        assert_eq!(t.osk_height(), 150);
     }
 
     #[test]

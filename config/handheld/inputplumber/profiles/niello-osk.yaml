@@ -1,0 +1,193 @@
+# Niello Handheld OSK profile for InputPlumber (spec 6.7
+# amendment, built Dec 28, 2026). The Tongs reconciler holds
+# this profile while wvkbd is shown and step mode is engaged
+# (precedence: capture > osk > keys layer > mode; intercept
+# stays PASS). Every control routes to Tongs over DBus as a
+# ui_osk_* event (plus the shared ui_action / ui_guide /
+# ui_quick / ui_osk): the daemon steps a highlight across
+# wvkbd's grid with its virtual-pointer actuator, and the
+# resting pointer is the highlight. The right stick stays a
+# free pointer so the OSK remains usable by pointer if step
+# mode is ever off.
+version: 1
+kind: DeviceProfile
+name: niello-osk
+description: Niello Handheld OSK step navigation (pad drives wvkbd grid via Tongs)
+target_devices:
+  - keyboard
+  - mouse
+mapping:
+  # Guide and Quick Access keep their shell meanings.
+  - name: Guide
+    source_event:
+      gamepad:
+        button: Guide
+    target_events:
+      - dbus: ui_guide
+  - name: Quick Access
+    source_event:
+      gamepad:
+        button: QuickAccess
+    target_events:
+      - dbus: ui_quick
+  # View is the OSK toggle (show and dismiss).
+  - name: Select
+    source_event:
+      gamepad:
+        button: Select
+    target_events:
+      - dbus: ui_osk
+  # Menu switches the wvkbd layer (letters <-> symbols).
+  - name: Menu
+    source_event:
+      gamepad:
+        button: Start
+    target_events:
+      - dbus: ui_osk_layer
+
+  # Buttons: A = Enter, B = dismiss, X = Backspace (tap; hold
+  # repeats, handled by Tongs), Y = Space.
+  - name: A Button
+    source_event:
+      gamepad:
+        button: South
+    target_events:
+      - dbus: ui_osk_enter
+  - name: B Button
+    source_event:
+      gamepad:
+        button: East
+    target_events:
+      - dbus: ui_osk_dismiss
+  - name: X Button
+    source_event:
+      gamepad:
+        button: West
+    target_events:
+      - dbus: ui_action
+  - name: Y Button
+    source_event:
+      gamepad:
+        button: North
+    target_events:
+      - dbus: ui_osk_space
+
+  # D-pad steps the highlight one key at a time.
+  - name: D-Up
+    source_event:
+      gamepad:
+        button: DPadUp
+    target_events:
+      - dbus: ui_osk_up
+  - name: D-Down
+    source_event:
+      gamepad:
+        button: DPadDown
+    target_events:
+      - dbus: ui_osk_down
+  - name: D-Left
+    source_event:
+      gamepad:
+        button: DPadLeft
+    target_events:
+      - dbus: ui_osk_left
+  - name: D-Right
+    source_event:
+      gamepad:
+        button: DPadRight
+    target_events:
+      - dbus: ui_osk_right
+
+  # Left stick steps too, Steam-style flicks: a wider deadzone
+  # than the shell profile's arrow keys so a flick is one step
+  # (Tongs steps on the rising edge and repeats on hold).
+  - name: Stick Left
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: left
+          deadzone: 0.5
+    target_events:
+      - dbus: ui_osk_left
+  - name: Stick Right
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: right
+          deadzone: 0.5
+    target_events:
+      - dbus: ui_osk_right
+  - name: Stick Up
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: up
+          deadzone: 0.5
+    target_events:
+      - dbus: ui_osk_up
+  - name: Stick Down
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: down
+          deadzone: 0.5
+    target_events:
+      - dbus: ui_osk_down
+
+  # Triggers: LT = one-shot Shift, RT = press the highlighted
+  # key.
+  - name: Left Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: LeftTrigger
+          deadzone: 0.2
+    target_events:
+      - dbus: ui_osk_shift
+  - name: Right Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: RightTrigger
+          deadzone: 0.2
+    target_events:
+      - dbus: ui_osk_confirm
+
+  # Bumpers move the text caret (hold repeats, handled by
+  # Tongs).
+  - name: LB
+    source_event:
+      gamepad:
+        button: LeftBumper
+    target_events:
+      - dbus: ui_osk_caret_left
+  - name: RB
+    source_event:
+      gamepad:
+        button: RightBumper
+    target_events:
+      - dbus: ui_osk_caret_right
+
+  # Right stick stays the free pointer; R3 scrolls up, as in
+  # the shell profile. L3 is unmapped in this profile.
+  - name: Joystick Mouse
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+    target_events:
+      - mouse:
+          motion:
+            speed_pps: 800
+  - name: R3
+    source_event:
+      gamepad:
+        button: RightStick
+    target_events:
+      - mouse:
+          wheel:
+            direction: up

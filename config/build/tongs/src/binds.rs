@@ -281,10 +281,25 @@ impl Target {
                 "ui_guide" => "Launcher".to_string(),
                 "ui_quick" => "Quick settings".to_string(),
                 "ui_osk" => "Keyboard".to_string(),
-                // X in the shipped profile: Tongs splits the press
-                // into a Backspace tap and a hold for the OSK
-                // (spec 6.7 as amended Dec 24, 2026).
-                "ui_action" => "Backspace (hold: keyboard)".to_string(),
+                // X: Tongs splits the press into a Backspace tap
+                // and, while the OSK is up, a hold-to-repeat
+                // (spec 6.7 amendment; X hold never toggles the
+                // OSK, Q5).
+                "ui_action" => "Backspace".to_string(),
+                // OSK step-mode events (spec 6.7 amendment): the
+                // niello-osk profile's controls while wvkbd is up.
+                "ui_osk_up" => "Keyboard: step up".to_string(),
+                "ui_osk_down" => "Keyboard: step down".to_string(),
+                "ui_osk_left" => "Keyboard: step left".to_string(),
+                "ui_osk_right" => "Keyboard: step right".to_string(),
+                "ui_osk_confirm" => "Keyboard: press key".to_string(),
+                "ui_osk_shift" => "Keyboard: Shift".to_string(),
+                "ui_osk_enter" => "Keyboard: Enter".to_string(),
+                "ui_osk_space" => "Keyboard: Space".to_string(),
+                "ui_osk_dismiss" => "Keyboard: dismiss".to_string(),
+                "ui_osk_layer" => "Keyboard: switch layer".to_string(),
+                "ui_osk_caret_left" => "Keyboard: caret left".to_string(),
+                "ui_osk_caret_right" => "Keyboard: caret right".to_string(),
                 "ui_lock" => "Lock".to_string(),
                 "ui_screenshot" => "Screenshot".to_string(),
                 // L3 in the shell profile: Tongs splits the press

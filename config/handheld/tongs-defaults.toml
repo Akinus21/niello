@@ -1,6 +1,11 @@
 # Shipped per-app overrides for Tongs (spec 6.8). Users override
 # per app-id in ~/.config/niello/tongs.toml; user entries win.
 
+# OSK height in logical pixels (spec 6.7.3), shared by the
+# wvkbd unit's -L flag and Tongs' step-mode grid model.
+[osk]
+height = 132
+
 [apps."com.valvesoftware.Steam"]
 virtual_target = "xbox"
 

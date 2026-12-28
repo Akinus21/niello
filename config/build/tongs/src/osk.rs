@@ -1,0 +1,972 @@
+//! OSK step mode (spec 6.7 amendment, Dec 24, 2026; built
+//! Dec 28, 2026): Steam-style letter navigation for wvkbd.
+//!
+//! While the OSK is up, the left stick and D-pad step a highlight
+//! one key at a time across wvkbd's grid; the highlight is the
+//! pointer, resting on the current key, and RT clicks it. This
+//! module is the pure model: the two landscape grids (6.7.2),
+//! stepping (6.7.5), the layer model, and the repeat timers
+//! (X hold-to-repeat Backspace, direction and caret repeats).
+//! It returns Effects as data; the daemon executes them (pointer
+//! hops/clicks through the virtual-pointer actuator, key
+//! synthesis through wtype). All IO lives in main.rs and
+//! vpointer.rs, so the model is unit-testable without a session.
+//!
+//! Widths are stored in quarter units (1.0 = 4) so the 0.5 /
+//! 0.75 / 1.5 widths in the real layouts stay exact integers.
+
+use std::time::{Duration, Instant};
+
+/// Pinned OSK height in layer-surface (logical) pixels: 110
+/// percent of wvkbd's upstream landscape default of 120
+/// (Gabriel, Dec 24, 2026; spec 6.7.3). The same value is
+/// passed to wvkbd as `-L 132`; a user may override it with
+/// `[osk] height` in tongs.toml.
+pub const DEFAULT_OSK_HEIGHT: u32 = 132;
+
+/// Hold-to-repeat cadence (spec 6.7.5): a held direction (or X,
+/// or a caret bumper) first repeats after 400 ms, then every
+/// 150 ms until released.
+pub const REPEAT_DELAY: Duration = Duration::from_millis(400);
+pub const REPEAT_INTERVAL: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    /// An ordinary key: clicking it types / acts, model unchanged.
+    Code,
+    /// A modifier key other than Shift (Ctrl, CapsLock, Alt...):
+    /// clicking it is wvkbd's business; the model layer does not
+    /// change.
+    Mod,
+    /// The layer's Shift key: LT's side-trip target (one-shot
+    /// latch is wvkbd-native).
+    Shift,
+    /// Switches to the next wvkbd layer.
+    NextLayer,
+    /// Switches back to the letters layer ("Abc").
+    BackLayer,
+    /// A layout key (Emoji): leaves the modelled layers.
+    Layout,
+    /// Inert spacer: occupies width, never pressable, skipped by
+    /// stepping.
+    Pad,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KeyDef {
+    pub label: &'static str,
+    /// Width in quarter units.
+    pub width: u32,
+    pub kind: KeyKind,
+}
+
+const fn k(label: &'static str, width: u32, kind: KeyKind) -> KeyDef {
+    KeyDef { label, width, kind }
+}
+const fn code(label: &'static str, width: u32) -> KeyDef {
+    k(label, width, KeyKind::Code)
+}
+const PAD: KeyDef = k("", 2, KeyKind::Pad);
+
+/// Layer 1, `Landscape` (letters). Spec 6.7.2, from upstream
+/// wvkbd's layout.mobintl.h.
+pub const LANDSCAPE: &[&[KeyDef]] = &[
+    &[
+        code("Esc", 4), PAD, code("q", 4), code("w", 4), code("e", 4),
+        code("r", 4), code("t", 4), code("y", 4), code("u", 4),
+        code("i", 4), code("o", 4), code("p", 4), PAD, code("Tab", 4),
+    ],
+    &[
+        code("Up", 3), code("Down", 3), PAD, code("a", 4), code("s", 4),
+        code("d", 4), code("f", 4), code("g", 4), code("h", 4),
+        code("j", 4), code("k", 4), code("l", 4), code("'", 4),
+        code("/", 4),
+    ],
+    &[
+        code("Left", 3), code("Right", 3), k("Shift", 6, KeyKind::Shift),
+        code("z", 4), code("x", 4), code("c", 4), code("v", 4),
+        code("b", 4), code("n", 4), code("m", 4), PAD, code("-", 4),
+        code("Backspace", 6),
+    ],
+    &[
+        k("NextLayer", 4, KeyKind::NextLayer), code("Compose", 4),
+        k("Ctrl", 4, KeyKind::Mod), code(",", 4), code("Space", 20),
+        code(".", 4), code("Enter", 8),
+    ],
+];
+
+/// Layer 2, `LandscapeSpecial` (numbers and symbols), reached by
+/// the NextLayer key. Spec 6.7.2.
+pub const SPECIAL: &[&[KeyDef]] = &[
+    &[
+        code("Esc", 4), PAD, code("1", 4), code("2", 4), code("3", 4),
+        code("4", 4), code("5", 4), code("6", 4), code("7", 4),
+        code("8", 4), code("9", 4), code("0", 4), PAD, code("Tab", 4),
+    ],
+    &[
+        code("PageUp", 4), code("PageDown", 4),
+        k("CapsLock", 4, KeyKind::Mod), k("Emoji", 4, KeyKind::Layout),
+        code("`", 4), code("'", 4), code("-", 4), code("=", 4),
+        code("[", 4), code("]", 4), code("\\", 4), code("/", 4),
+        code("Del", 4),
+    ],
+    &[
+        code("Home", 4), code("End", 4), k("Shift", 8, KeyKind::Shift),
+        code(";", 4), code("<", 4), code(">", 4), code("Menu", 4),
+        code(",", 4), code(".", 4), code("/", 4), PAD,
+        code("Backspace", 6),
+    ],
+    &[
+        k("Abc", 4, KeyKind::BackLayer),
+        k("NextLayer", 4, KeyKind::NextLayer),
+        k("Ctrl", 4, KeyKind::Mod), k("Super", 4, KeyKind::Mod),
+        code("Space", 20), k("Alt", 4, KeyKind::Mod),
+        k("AltGr", 4, KeyKind::Mod), code("Enter", 8),
+    ],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layer {
+    #[default]
+    Landscape,
+    Special,
+    /// A wvkbd layer the model does not know (emoji, compose):
+    /// step mode suspends until the next show (spec 6.7.7).
+    Unmodelled,
+}
+
+impl Layer {
+    pub fn grid(&self) -> Option<&'static [&'static [KeyDef]]> {
+        match self {
+            Layer::Landscape => Some(LANDSCAPE),
+            Layer::Special => Some(SPECIAL),
+            Layer::Unmodelled => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+/// The OSK's rectangle in output logical coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// One thing the daemon must do on the model's behalf.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    /// Move the pointer to an absolute logical position (the
+    /// resting pointer is the highlight).
+    MoveTo(f64, f64),
+    /// Left-click at the resting pointer position.
+    Click,
+    /// Synthesize a key (wtype keysym name).
+    Key(&'static str),
+}
+
+fn row_total(row: &[KeyDef]) -> u32 {
+    row.iter().map(|kd| kd.width).sum()
+}
+
+/// Offset of key `idx` within its row, in quarter units.
+fn key_offset(row: &[KeyDef], idx: usize) -> u32 {
+    row.iter().take(idx).map(|kd| kd.width).sum()
+}
+
+/// Centre of a key as a fraction of the output width (rows are
+/// normalised independently, spec 6.7.2).
+fn centre_frac(row: &[KeyDef], idx: usize) -> f64 {
+    let kd = &row[idx];
+    (key_offset(row, idx) as f64 + kd.width as f64 / 2.0) / row_total(row) as f64
+}
+
+/// Indices of the pressable (non-Pad) keys in a row, in order.
+fn pressable(row: &[KeyDef]) -> Vec<usize> {
+    row.iter()
+        .enumerate()
+        .filter(|(_, kd)| kd.kind != KeyKind::Pad)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The pressable key in `row` whose centre fraction is nearest
+/// `frac`; ties go to the left-hand candidate (spec 6.7.5).
+fn nearest_in_row(row: &[KeyDef], frac: f64) -> usize {
+    let mut best: Option<(usize, f64)> = None;
+    for i in pressable(row) {
+        let d = (centre_frac(row, i) - frac).abs();
+        match best {
+            Some((_, bd)) if d >= bd => {}
+            _ => best = Some((i, d)),
+        }
+    }
+    best.map(|(i, _)| i).unwrap_or(0)
+}
+
+/// The home cell: Space on the letters layer (spec 6.7.5).
+fn home_cell() -> (usize, usize) {
+    for (r, row) in LANDSCAPE.iter().enumerate() {
+        for (i, kd) in row.iter().enumerate() {
+            if kd.label == "Space" {
+                return (r, i);
+            }
+        }
+    }
+    (3, 4)
+}
+
+/// Compute the OSK rectangle from a niri Outputs reply (the JSON
+/// `Ok.Outputs` object): the internal panel (eDP) when present,
+/// else the first output with a logical geometry. The OSK is
+/// anchored to the bottom of the output at full width (spec
+/// 6.7.3). Also returns the output's logical size, which the
+/// pointer actuator needs as its motion extent.
+pub fn osk_rect(outputs: &serde_json::Value, height: u32) -> Option<(Rect, (u32, u32))> {
+    let map = outputs.as_object()?;
+    let mut names: Vec<&String> = map.keys().collect();
+    names.sort_by_key(|n| !n.starts_with("eDP"));
+    for name in names {
+        let logical = &map[name]["logical"];
+        let (w, h) = (
+            logical["width"].as_u64()?,
+            logical["height"].as_u64()?,
+        );
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let x = logical["x"].as_i64().unwrap_or(0) as f64;
+        let y = logical["y"].as_i64().unwrap_or(0) as f64;
+        let rect = Rect {
+            x,
+            y: y + h as f64 - height as f64,
+            w: w as f64,
+            h: height as f64,
+        };
+        return Some((rect, (w as u32, h as u32)));
+    }
+    None
+}
+
+#[derive(Debug, Default)]
+pub struct OskState {
+    /// The OSK is visible (mirrors the daemon's OSK_SHOWN flag;
+    /// set only through on_show / on_hide).
+    pub shown: bool,
+    /// Step mode engaged for this show: the probe passed and the
+    /// rectangle is known, so the osk profile is the reconciler's
+    /// desired profile and pad input drives the grid.
+    pub step_active: bool,
+    layer: Layer,
+    /// Current cell: (row, index into the row's full key list,
+    /// Pads included in the indexing).
+    cell: (usize, usize),
+    rect: Option<Rect>,
+    /// A direction currently held (for hold-to-repeat): the
+    /// direction, when it was pressed, when it last stepped.
+    held_dir: Option<(Dir, Instant, Instant)>,
+    /// Directions currently engaged (pressed and not yet
+    /// released), so analog re-triggers of the same direction do
+    /// not double-step: a step fires on the rising edge only
+    /// (spec 6.7.5 flick definition).
+    engaged: [bool; 4],
+    /// X (ui_action) press state, used in both modes: in shell
+    /// mode a tap is a Backspace and a hold does nothing; while
+    /// the OSK is shown, holding past REPEAT_DELAY starts the
+    /// Backspace repeater (spec 6.7.5 / Q5).
+    x_pressed_at: Option<Instant>,
+    x_repeating: bool,
+    x_last_repeat: Option<Instant>,
+    /// A caret bumper currently held: (is_left, pressed_at,
+    /// last_repeat_at).
+    held_caret: Option<(bool, Instant, Instant)>,
+}
+
+fn dir_idx(d: Dir) -> usize {
+    match d {
+        Dir::Up => 0,
+        Dir::Down => 1,
+        Dir::Left => 2,
+        Dir::Right => 3,
+    }
+}
+
+impl OskState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn layer(&self) -> Layer {
+        self.layer
+    }
+
+    pub fn cell(&self) -> (usize, usize) {
+        self.cell
+    }
+
+    pub fn cell_label(&self) -> Option<&'static str> {
+        let grid = self.layer.grid()?;
+        Some(grid[self.cell.0][self.cell.1].label)
+    }
+
+    /// Absolute logical centre of the current cell, if the
+    /// rectangle is known.
+    pub fn cell_centre(&self) -> Option<(f64, f64)> {
+        let rect = self.rect?;
+        let grid = self.layer.grid()?;
+        let row = grid[self.cell.0];
+        let cx = rect.x + centre_frac(row, self.cell.1) * rect.w;
+        let cy = rect.y + (self.cell.0 as f64 + 0.5) * (rect.h / grid.len() as f64);
+        Some((cx, cy))
+    }
+
+    fn centre_of(&self, layer: Layer, cell: (usize, usize)) -> Option<(f64, f64)> {
+        let rect = self.rect?;
+        let grid = layer.grid()?;
+        let row = grid[cell.0];
+        let cx = rect.x + centre_frac(row, cell.1) * rect.w;
+        let cy = rect.y + (cell.0 as f64 + 0.5) * (rect.h / grid.len() as f64);
+        Some((cx, cy))
+    }
+
+    /// The OSK was shown. `rect` is the computed OSK rectangle
+    /// and `probe_ok` the pointer-actuator probe result; step
+    /// mode engages only when both are good (spec 6.7.4). On
+    /// engagement the highlight homes to Space and the pointer
+    /// hops there.
+    pub fn on_show(&mut self, rect: Option<Rect>, probe_ok: bool) -> Vec<Effect> {
+        self.shown = true;
+        self.layer = Layer::Landscape;
+        self.cell = home_cell();
+        self.rect = rect;
+        self.held_dir = None;
+        self.engaged = [false; 4];
+        self.held_caret = None;
+        self.step_active = probe_ok && rect.is_some();
+        if self.step_active {
+            match self.cell_centre() {
+                Some((x, y)) => vec![Effect::MoveTo(x, y)],
+                None => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The OSK was hidden, by any path: step state clears, the
+    /// X repeater stops, and the caller restores the mode/layer
+    /// profile through the reconciler.
+    pub fn on_hide(&mut self) {
+        self.shown = false;
+        self.step_active = false;
+        self.layer = Layer::Landscape;
+        self.rect = None;
+        self.held_dir = None;
+        self.engaged = [false; 4];
+        self.held_caret = None;
+        self.x_repeating = false;
+        self.x_last_repeat = None;
+    }
+
+    /// One step in `dir`, if the cell actually moves. Returns
+    /// the hop effect for the new cell (edges clamp: a step that
+    /// would leave the grid does nothing, spec 6.7.5).
+    fn do_step(&mut self, dir: Dir) -> Vec<Effect> {
+        let Some(grid) = self.layer.grid() else {
+            return Vec::new();
+        };
+        let (row_i, key_i) = self.cell;
+        let row = grid[row_i];
+        let new_cell = match dir {
+            Dir::Left | Dir::Right => {
+                let keys = pressable(row);
+                let Some(pos) = keys.iter().position(|&i| i == key_i) else {
+                    return Vec::new();
+                };
+                let next = if dir == Dir::Left {
+                    pos.checked_sub(1)
+                } else {
+                    (pos + 1 < keys.len()).then_some(pos + 1)
+                };
+                match next {
+                    Some(p) => (row_i, keys[p]),
+                    None => return Vec::new(),
+                }
+            }
+            Dir::Up | Dir::Down => {
+                let target = if dir == Dir::Up {
+                    row_i.checked_sub(1)
+                } else {
+                    (row_i + 1 < grid.len()).then_some(row_i + 1)
+                };
+                match target {
+                    Some(r) => (
+                        r,
+                        nearest_in_row(grid[r], centre_frac(row, key_i)),
+                    ),
+                    None => return Vec::new(),
+                }
+            }
+        };
+        if new_cell == self.cell {
+            return Vec::new();
+        }
+        self.cell = new_cell;
+        match self.cell_centre() {
+            Some((x, y)) => vec![Effect::MoveTo(x, y)],
+            None => Vec::new(),
+        }
+    }
+
+    /// A direction event from the pad (D-pad press, or a stick
+    /// flick crossing the profile deadzone). `value` is the
+    /// InputPlumber event value: >= 0.5 is an engagement, < 0.3
+    /// a release (hysteresis, spec 6.7.5); between them nothing
+    /// changes. A step fires on the rising edge only; holding is
+    /// the repeater's job (tick).
+    pub fn direction_event(&mut self, dir: Dir, value: f64, now: Instant) -> Vec<Effect> {
+        let idx = dir_idx(dir);
+        if value >= 0.5 {
+            if self.engaged[idx] {
+                return Vec::new();
+            }
+            self.engaged[idx] = true;
+            if !self.step_active {
+                return Vec::new();
+            }
+            self.held_dir = Some((dir, now, now));
+            self.do_step(dir)
+        } else if value < 0.3 {
+            self.engaged[idx] = false;
+            if matches!(self.held_dir, Some((d, _, _)) if d == dir) {
+                self.held_dir = None;
+            }
+            Vec::new()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Timer poll (the daemon calls this on a short cadence):
+    /// drives the direction repeater, the X Backspace repeater
+    /// and the caret repeater.
+    pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if self.step_active {
+            if let Some((dir, pressed_at, last)) = self.held_dir {
+                if now.duration_since(pressed_at) >= REPEAT_DELAY
+                    && now.duration_since(last) >= REPEAT_INTERVAL
+                {
+                    out.extend(self.do_step(dir));
+                    if let Some((_, _, l)) = &mut self.held_dir {
+                        *l = now;
+                    }
+                }
+            }
+            if let Some((left, pressed_at, last)) = self.held_caret {
+                if now.duration_since(pressed_at) >= REPEAT_DELAY
+                    && now.duration_since(last) >= REPEAT_INTERVAL
+                {
+                    out.push(Effect::Key(if left { "Left" } else { "Right" }));
+                    if let Some((_, _, l)) = &mut self.held_caret {
+                        *l = now;
+                    }
+                }
+            }
+        }
+        // X hold-to-repeat exists only while the OSK is up
+        // (spec 6.7.5); in shell mode a hold does nothing.
+        if self.shown {
+            if let Some(pressed_at) = self.x_pressed_at {
+                if !self.x_repeating
+                    && now.duration_since(pressed_at) >= REPEAT_DELAY
+                {
+                    self.x_repeating = true;
+                    self.x_last_repeat = Some(now);
+                    out.push(Effect::Key("BackSpace"));
+                } else if self.x_repeating
+                    && self
+                        .x_last_repeat
+                        .is_some_and(|l| now.duration_since(l) >= REPEAT_INTERVAL)
+                {
+                    self.x_last_repeat = Some(now);
+                    out.push(Effect::Key("BackSpace"));
+                }
+            }
+        }
+        out
+    }
+
+    /// RT: press the highlighted key. The click lands at the
+    /// resting pointer (the current cell's centre). Layer keys
+    /// move the model; the Emoji layout key suspends step mode
+    /// (spec 6.7.7).
+    pub fn confirm(&mut self) -> Vec<Effect> {
+        if !self.step_active {
+            return Vec::new();
+        }
+        let Some(grid) = self.layer.grid() else {
+            return Vec::new();
+        };
+        let kd = grid[self.cell.0][self.cell.1];
+        let mut out = vec![Effect::Click];
+        match kd.kind {
+            KeyKind::NextLayer => {
+                // From the letters layer this is the modelled
+                // switch to Special. Special's own NextLayer
+                // leaves the modelled set (wvkbd continues to
+                // further layouts Tongs does not model).
+                let clicked_frac = centre_frac(grid[self.cell.0], self.cell.1);
+                if self.layer == Layer::Landscape {
+                    self.switch_layer(Layer::Special, clicked_frac);
+                    if let Some((x, y)) = self.cell_centre() {
+                        out.push(Effect::MoveTo(x, y));
+                    }
+                } else {
+                    self.layer = Layer::Unmodelled;
+                    self.step_active = false;
+                }
+            }
+            KeyKind::BackLayer => {
+                let clicked_frac = centre_frac(grid[self.cell.0], self.cell.1);
+                self.switch_layer(Layer::Landscape, clicked_frac);
+                if let Some((x, y)) = self.cell_centre() {
+                    out.push(Effect::MoveTo(x, y));
+                }
+            }
+            KeyKind::Layout => {
+                self.layer = Layer::Unmodelled;
+                self.step_active = false;
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// Move the model to `layer`, landing on the key whose
+    /// centre is nearest the given width fraction (the position
+    /// the user was just looking at).
+    fn switch_layer(&mut self, layer: Layer, frac: f64) {
+        self.layer = layer;
+        if let Some(grid) = layer.grid() {
+            // Land in the row nearest the old cell's row, on the
+            // key nearest the fraction: layer keys sit in the
+            // bottom row in both grids, and Menu's landing rule
+            // preserves the current cell's position, which for a
+            // bottom-row layer key is the bottom row anyway.
+            let row = self.cell.0.min(grid.len() - 1);
+            self.cell = (row, nearest_in_row(grid[row], frac));
+        }
+        self.held_dir = None;
+        self.held_caret = None;
+    }
+
+    /// LT: one-shot Shift. Hop to the current layer's Shift key,
+    /// click it (wvkbd's native latch flips the labels), hop
+    /// back. The model cell does not move (spec 6.7.5).
+    pub fn shift(&mut self) -> Vec<Effect> {
+        if !self.step_active {
+            return Vec::new();
+        }
+        let Some(grid) = self.layer.grid() else {
+            return Vec::new();
+        };
+        let mut shift_cell = None;
+        for (r, row) in grid.iter().enumerate() {
+            for (i, kd) in row.iter().enumerate() {
+                if kd.kind == KeyKind::Shift {
+                    shift_cell = Some((r, i));
+                }
+            }
+        }
+        let (Some(sc), Some(back)) = (shift_cell, self.cell_centre()) else {
+            return Vec::new();
+        };
+        let Some((sx, sy)) = self.centre_of(self.layer, sc) else {
+            return Vec::new();
+        };
+        vec![
+            Effect::MoveTo(sx, sy),
+            Effect::Click,
+            Effect::MoveTo(back.0, back.1),
+        ]
+    }
+
+    /// Menu: switch layer by clicking the layer key, landing on
+    /// the key nearest the current cell's position in the new
+    /// layer (spec 6.7.5).
+    pub fn layer_key(&mut self) -> Vec<Effect> {
+        if !self.step_active {
+            return Vec::new();
+        }
+        let Some(grid) = self.layer.grid() else {
+            return Vec::new();
+        };
+        let want = match self.layer {
+            Layer::Landscape => KeyKind::NextLayer,
+            Layer::Special => KeyKind::BackLayer,
+            Layer::Unmodelled => return Vec::new(),
+        };
+        let mut target = None;
+        for (r, row) in grid.iter().enumerate() {
+            for (i, kd) in row.iter().enumerate() {
+                if kd.kind == want {
+                    target = Some((r, i));
+                }
+            }
+        }
+        let (Some(tc), Some((tx, ty))) = (target, target.and_then(|t| self.centre_of(self.layer, t)))
+        else {
+            return Vec::new();
+        };
+        let cur_frac = centre_frac(grid[self.cell.0], self.cell.1);
+        let cur_row = self.cell.0;
+        let mut out = vec![Effect::MoveTo(tx, ty), Effect::Click];
+        let dest = if want == KeyKind::NextLayer {
+            Layer::Special
+        } else {
+            Layer::Landscape
+        };
+        self.layer = dest;
+        if let Some(dgrid) = dest.grid() {
+            let row = cur_row.min(dgrid.len() - 1);
+            self.cell = (row, nearest_in_row(dgrid[row], cur_frac));
+        }
+        self.held_dir = None;
+        self.held_caret = None;
+        if let Some((x, y)) = self.cell_centre() {
+            out.push(Effect::MoveTo(x, y));
+        }
+        let _ = tc;
+        out
+    }
+
+    /// A (ui_osk_enter): Return, highlight does not move.
+    pub fn enter(&mut self) -> Vec<Effect> {
+        if self.shown {
+            vec![Effect::Key("Return")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Y (ui_osk_space): Space, highlight does not move.
+    pub fn space(&mut self) -> Vec<Effect> {
+        if self.shown {
+            vec![Effect::Key("space")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// LB/RB press: move the text caret one character, and arm
+    /// the hold-to-repeat (same cadence as stepping).
+    pub fn caret_press(&mut self, left: bool, now: Instant) -> Vec<Effect> {
+        if !self.shown {
+            return Vec::new();
+        }
+        self.held_caret = Some((left, now, now));
+        vec![Effect::Key(if left { "Left" } else { "Right" })]
+    }
+
+    pub fn caret_release(&mut self, left: bool) {
+        if matches!(self.held_caret, Some((l, _, _)) if l == left) {
+            self.held_caret = None;
+        }
+    }
+
+    /// X press (ui_action), both modes: record the press; the
+    /// repeater (OSK mode only) is driven by tick.
+    pub fn x_press(&mut self, now: Instant) {
+        self.x_pressed_at = Some(now);
+        self.x_repeating = false;
+        self.x_last_repeat = None;
+    }
+
+    /// X release. A tap (released before the repeater started)
+    /// is one Backspace, in both modes. If the repeater ran, the
+    /// release is swallowed. In shell mode a hold that never
+    /// repeated also fires nothing (spec 6.7.5: X hold in shell
+    /// mode does nothing — it does not summon the OSK).
+    pub fn x_release(&mut self, now: Instant) -> Vec<Effect> {
+        let Some(pressed_at) = self.x_pressed_at.take() else {
+            return Vec::new();
+        };
+        let was_repeating = std::mem::replace(&mut self.x_repeating, false);
+        self.x_last_repeat = None;
+        if was_repeating {
+            return Vec::new();
+        }
+        if !self.shown && now.duration_since(pressed_at) >= REPEAT_DELAY {
+            return Vec::new();
+        }
+        vec![Effect::Key("BackSpace")]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown_state() -> OskState {
+        let mut st = OskState::new();
+        let rect = Rect { x: 0.0, y: 588.0, w: 1280.0, h: 132.0 };
+        let fx = st.on_show(Some(rect), true);
+        assert!(st.step_active);
+        assert_eq!(fx.len(), 1);
+        st
+    }
+
+    #[test]
+    fn grids_match_the_spec_tables() {
+        // Row totals in quarter units: 13.0 = 52, row 4 of the
+        // letters layer is 12.0 = 48 (spec 6.7.2).
+        for grid in [LANDSCAPE, SPECIAL] {
+            assert_eq!(grid.len(), 4);
+        }
+        for row in &LANDSCAPE[..3] {
+            assert_eq!(row_total(row), 52);
+        }
+        assert_eq!(row_total(LANDSCAPE[3]), 48);
+        for row in SPECIAL {
+            assert_eq!(row_total(row), 52);
+        }
+        // Every row has pressable keys and exactly one Shift in
+        // each modelled layer.
+        for grid in [LANDSCAPE, SPECIAL] {
+            for row in grid {
+                assert!(!pressable(row).is_empty());
+            }
+            let shifts = grid
+                .iter()
+                .flat_map(|r| r.iter())
+                .filter(|kd| kd.kind == KeyKind::Shift)
+                .count();
+            assert_eq!(shifts, 1);
+        }
+    }
+
+    #[test]
+    fn home_is_space_and_centre_matches_spec() {
+        let st = shown_state();
+        assert_eq!(st.cell_label(), Some("Space"));
+        // Space centre: 6.5/12 of 1280 wide, row 4 centre at
+        // 588 + 3.5 * 33 (spec 6.7.3 worked numbers).
+        let (x, y) = st.cell_centre().unwrap();
+        assert!((x - 1280.0 * 6.5 / 12.0).abs() < 0.01, "x={x}");
+        assert!((y - 703.5).abs() < 0.01, "y={y}");
+    }
+
+    #[test]
+    fn spec_step_walk_space_up_is_b_then_h() {
+        // Acceptance walk step 2 (spec 6.7.8): from Space, up
+        // lands on b (nearest-centre rule), up again on h.
+        let mut st = shown_state();
+        let t = Instant::now();
+        st.direction_event(Dir::Up, 1.0, t);
+        assert_eq!(st.cell_label(), Some("b"));
+        st.direction_event(Dir::Up, 0.0, t);
+        st.direction_event(Dir::Up, 1.0, t);
+        assert_eq!(st.cell_label(), Some("h"));
+        st.direction_event(Dir::Down, 0.0, t);
+        st.direction_event(Dir::Down, 1.0, t);
+        assert_eq!(st.cell_label(), Some("b"));
+    }
+
+    #[test]
+    fn steps_clamp_at_edges_and_skip_pads() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // From Space step left repeatedly: , Ctrl Compose
+        // NextLayer, then clamped (no wrap, no movement).
+        let mut labels = Vec::new();
+        for _ in 0..6 {
+            st.direction_event(Dir::Left, 1.0, t);
+            st.direction_event(Dir::Left, 0.0, t);
+            labels.push(st.cell_label().unwrap());
+        }
+        assert_eq!(
+            labels,
+            [",", "Ctrl", "Compose", "NextLayer", "NextLayer", "NextLayer"]
+        );
+    }
+
+    #[test]
+    fn horizontal_steps_go_key_by_key() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        st.direction_event(Dir::Left, 1.0, t);
+        assert_eq!(st.cell_label(), Some(","));
+        st.direction_event(Dir::Left, 0.0, t);
+        st.direction_event(Dir::Left, 1.0, t);
+        assert_eq!(st.cell_label(), Some("Ctrl"));
+        st.direction_event(Dir::Left, 0.0, t);
+        st.direction_event(Dir::Right, 1.0, t);
+        assert_eq!(st.cell_label(), Some(","));
+    }
+
+    #[test]
+    fn rising_edge_only_and_hysteresis() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Analog drift updates while engaged do not re-step.
+        st.direction_event(Dir::Right, 1.0, t);
+        let cell = st.cell();
+        assert!(st.direction_event(Dir::Right, 0.7, t).is_empty());
+        assert!(st.direction_event(Dir::Right, 0.45, t).is_empty());
+        assert_eq!(st.cell(), cell);
+        // Dropping below 0.3 re-arms; the next crossing steps.
+        st.direction_event(Dir::Right, 0.1, t);
+        st.direction_event(Dir::Right, 1.0, t);
+        assert_ne!(st.cell(), cell);
+    }
+
+    #[test]
+    fn hold_to_repeat_steps_after_delay() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        st.direction_event(Dir::Left, 1.0, t);
+        assert_eq!(st.cell_label(), Some(","));
+        // Before the delay: nothing.
+        assert!(st.tick(t + Duration::from_millis(399)).is_empty());
+        // At the delay: one repeat.
+        let fx = st.tick(t + REPEAT_DELAY);
+        assert_eq!(fx.len(), 1);
+        assert_eq!(st.cell_label(), Some("Ctrl"));
+        // Interval gates the next one.
+        assert!(st.tick(t + REPEAT_DELAY + Duration::from_millis(100)).is_empty());
+        assert_eq!(st.tick(t + REPEAT_DELAY + REPEAT_INTERVAL).len(), 1);
+        // Release stops it.
+        st.direction_event(Dir::Left, 0.0, t);
+        assert!(st
+            .tick(t + REPEAT_DELAY + REPEAT_INTERVAL * 3)
+            .is_empty());
+    }
+
+    #[test]
+    fn shift_side_trip_returns_to_the_same_key() {
+        let mut st = shown_state();
+        let before = st.cell_centre().unwrap();
+        let fx = st.shift();
+        assert_eq!(fx.len(), 3);
+        // Hop to Shift (row 3: offset 1.5/13 of the width),
+        // click, hop back to Space's centre.
+        match fx[0] {
+            Effect::MoveTo(x, _) => {
+                assert!((x - 1280.0 * (2.25 / 13.0)).abs() < 0.01, "x={x}")
+            }
+            _ => panic!("expected a hop"),
+        }
+        assert_eq!(fx[1], Effect::Click);
+        assert_eq!(fx[2], Effect::MoveTo(before.0, before.1));
+        assert_eq!(st.cell_label(), Some("Space"));
+    }
+
+    #[test]
+    fn confirm_on_layer_key_switches_the_model() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Walk to NextLayer: Space -> , -> Ctrl -> Compose ->
+        // NextLayer.
+        for _ in 0..4 {
+            st.direction_event(Dir::Left, 1.0, t);
+            st.direction_event(Dir::Left, 0.0, t);
+        }
+        assert_eq!(st.cell_label(), Some("NextLayer"));
+        let fx = st.confirm();
+        assert_eq!(fx[0], Effect::Click);
+        assert_eq!(st.layer(), Layer::Special);
+        assert!(st.step_active);
+        // Menu switches back to letters.
+        let fx = st.layer_key();
+        assert_eq!(fx[0], Effect::MoveTo(1280.0 * (0.5 / 13.0), 703.5));
+        assert_eq!(st.layer(), Layer::Landscape);
+    }
+
+    #[test]
+    fn emoji_key_suspends_step_mode() {
+        let mut st = shown_state();
+        // Drive the model onto the Emoji key in Special row 2:
+        // set the state directly (white-box: same module).
+        st.layer = Layer::Special;
+        st.cell = (1, 3);
+        assert_eq!(st.cell_label(), Some("Emoji"));
+        st.confirm();
+        assert_eq!(st.layer(), Layer::Unmodelled);
+        assert!(!st.step_active);
+    }
+
+    #[test]
+    fn probe_failure_keeps_step_mode_off() {
+        let mut st = OskState::new();
+        let rect = Rect { x: 0.0, y: 588.0, w: 1280.0, h: 132.0 };
+        let fx = st.on_show(Some(rect), false);
+        assert!(fx.is_empty());
+        assert!(!st.step_active);
+        assert!(st.shown);
+        // No rectangle at all also keeps it off.
+        let fx = st.on_show(None, true);
+        assert!(fx.is_empty());
+        assert!(!st.step_active);
+    }
+
+    #[test]
+    fn x_tap_backspaces_and_shell_hold_does_nothing() {
+        let t = Instant::now();
+        // Shell mode (never shown): tap = Backspace.
+        let mut st = OskState::new();
+        st.x_press(t);
+        assert_eq!(st.x_release(t + Duration::from_millis(50)),
+                   vec![Effect::Key("BackSpace")]);
+        // Shell hold: no repeat (tick inert), release silent.
+        st.x_press(t);
+        assert!(st.tick(t + Duration::from_secs(2)).is_empty());
+        assert!(st.x_release(t + Duration::from_secs(2)).is_empty());
+        // OSK mode: hold repeats after the delay, release is
+        // swallowed, and the OSK stays up.
+        let mut st = shown_state();
+        st.x_press(t);
+        assert!(st.tick(t + Duration::from_millis(399)).is_empty());
+        assert_eq!(st.tick(t + REPEAT_DELAY), vec![Effect::Key("BackSpace")]);
+        assert_eq!(
+            st.tick(t + REPEAT_DELAY + REPEAT_INTERVAL),
+            vec![Effect::Key("BackSpace")]
+        );
+        assert!(st.x_release(t + Duration::from_secs(1)).is_empty());
+        assert!(st.shown);
+    }
+
+    #[test]
+    fn caret_press_and_repeat() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        assert_eq!(st.caret_press(true, t), vec![Effect::Key("Left")]);
+        assert!(st.tick(t + Duration::from_millis(399)).is_empty());
+        assert_eq!(st.tick(t + REPEAT_DELAY), vec![Effect::Key("Left")]);
+        st.caret_release(true);
+        assert!(st.tick(t + REPEAT_DELAY * 2).is_empty());
+    }
+
+    #[test]
+    fn rect_from_outputs_reply() {
+        let outputs = serde_json::json!({
+            "eDP-1": {
+                "logical": {"x": 0, "y": 0, "width": 1280, "height": 720}
+            }
+        });
+        let (rect, size) = osk_rect(&outputs, 132).unwrap();
+        assert_eq!(size, (1280, 720));
+        assert_eq!(rect.y, 588.0);
+        assert_eq!(rect.h, 132.0);
+        assert!(osk_rect(&serde_json::json!({}), 132).is_none());
+    }
+}

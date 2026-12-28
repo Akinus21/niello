@@ -23,7 +23,7 @@ use tongs::inputplumber::{InputPlumber, InterceptMode, ReconcileOutcome};
 use tongs::launch::GamescopePreset;
 use tongs::mode::{Action, Event, Mode, StateMachine};
 use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace};
-use tongs::osk::{Dir, Effect, OskState};
+use tongs::osk::{Dir, Effect, OskState, Shot};
 use tongs::pin::{AttemptOutcome, AttemptState, PinVerifier};
 use tongs::profile::OverrideTable;
 
@@ -435,8 +435,13 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
 /// One ui_osk_* event from the niello-osk profile (spec 6.7
 /// amendment): direction events carry presses and releases (the
 /// model steps on the rising edge and repeats via the tick);
-/// the button actions fire on the press edge. Dismiss is an
-/// action on the daemon, not a model effect.
+/// the single-shot button actions (confirm, shift, enter,
+/// space, layer) fire on the rising edge only, gated by the
+/// model's shot_edge — a press is a level, not an edge, and the
+/// analog triggers stream value updates while held, so firing
+/// on every value >= 0.5 typed the highlighted key once per
+/// streamed event (Dec 28, 2026). Dismiss is an action on the
+/// daemon, not a model effect.
 fn handle_osk_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
@@ -459,19 +464,39 @@ fn handle_osk_event(
                 "ui_osk_left" => sh.osk.direction_event(Dir::Left, value, now),
                 "ui_osk_right" => sh.osk.direction_event(Dir::Right, value, now),
                 "ui_osk_confirm" => {
-                    if press { sh.osk.confirm() } else { Vec::new() }
+                    if sh.osk.shot_edge(Shot::Confirm, value) {
+                        sh.osk.confirm()
+                    } else {
+                        Vec::new()
+                    }
                 }
                 "ui_osk_shift" => {
-                    if press { sh.osk.shift() } else { Vec::new() }
+                    if sh.osk.shot_edge(Shot::Shift, value) {
+                        sh.osk.shift()
+                    } else {
+                        Vec::new()
+                    }
                 }
                 "ui_osk_enter" => {
-                    if press { sh.osk.enter() } else { Vec::new() }
+                    if sh.osk.shot_edge(Shot::Enter, value) {
+                        sh.osk.enter()
+                    } else {
+                        Vec::new()
+                    }
                 }
                 "ui_osk_space" => {
-                    if press { sh.osk.space() } else { Vec::new() }
+                    if sh.osk.shot_edge(Shot::Space, value) {
+                        sh.osk.space()
+                    } else {
+                        Vec::new()
+                    }
                 }
                 "ui_osk_layer" => {
-                    if press { sh.osk.layer_key() } else { Vec::new() }
+                    if sh.osk.shot_edge(Shot::Layer, value) {
+                        sh.osk.layer_key()
+                    } else {
+                        Vec::new()
+                    }
                 }
                 "ui_osk_caret_left" => {
                     if press {

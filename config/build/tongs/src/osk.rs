@@ -289,6 +289,41 @@ pub struct OskState {
     /// A caret bumper currently held: (is_left, pressed_at,
     /// last_repeat_at).
     held_caret: Option<(bool, Instant, Instant)>,
+    /// Single-shot actions currently latched down (pressed, not
+    /// yet released), indexed by Shot. A press is a level, not
+    /// an edge: the analog triggers (RT/LT) stream value updates
+    /// while held, so without this latch every streamed update
+    /// re-fires the action (Dec 28, 2026: one RT hold typed the
+    /// highlighted key once per InputEvent). Directions have
+    /// their own latch (engaged); X and the caret bumpers track
+    /// press state for their repeaters; the single-shot actions
+    /// fire through shot_edge.
+    shot_latched: [bool; 5],
+}
+
+/// The OSK profile's single-shot button actions: each fires
+/// once per physical press, on the rising edge (see
+/// OskState::shot_edge). Hold-to-repeat belongs to directions,
+/// X and the caret bumpers only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shot {
+    Confirm,
+    Shift,
+    Enter,
+    Space,
+    Layer,
+}
+
+impl Shot {
+    fn idx(self) -> usize {
+        match self {
+            Shot::Confirm => 0,
+            Shot::Shift => 1,
+            Shot::Enter => 2,
+            Shot::Space => 3,
+            Shot::Layer => 4,
+        }
+    }
 }
 
 fn dir_idx(d: Dir) -> usize {
@@ -351,6 +386,7 @@ impl OskState {
         self.held_dir = None;
         self.engaged = [false; 4];
         self.held_caret = None;
+        self.shot_latched = [false; 5];
         self.step_active = probe_ok && rect.is_some();
         if self.step_active {
             match self.cell_centre() {
@@ -373,8 +409,34 @@ impl OskState {
         self.held_dir = None;
         self.engaged = [false; 4];
         self.held_caret = None;
+        self.shot_latched = [false; 5];
         self.x_repeating = false;
         self.x_last_repeat = None;
+    }
+
+    /// Rising-edge gate for the single-shot actions (confirm,
+    /// shift, enter, space, layer). `value` is the raw
+    /// InputPlumber event value: the gate returns true on the
+    /// first value >= 0.5 of a press; further values while held
+    /// (an analog trigger streams them continuously) return
+    /// false until a release (< 0.3, the same hysteresis band
+    /// direction_event uses) re-arms the gate. Values inside
+    /// the band change nothing.
+    pub fn shot_edge(&mut self, shot: Shot, value: f64) -> bool {
+        let idx = shot.idx();
+        if value >= 0.5 {
+            if self.shot_latched[idx] {
+                false
+            } else {
+                self.shot_latched[idx] = true;
+                true
+            }
+        } else if value < 0.3 {
+            self.shot_latched[idx] = false;
+            false
+        } else {
+            false
+        }
     }
 
     /// One step in `dir`, if the cell actually moves. Returns
@@ -954,6 +1016,88 @@ mod tests {
         assert_eq!(st.tick(t + REPEAT_DELAY), vec![Effect::Key("Left")]);
         st.caret_release(true);
         assert!(st.tick(t + REPEAT_DELAY * 2).is_empty());
+    }
+
+    #[test]
+    fn single_shot_actions_fire_once_per_press() {
+        // Regression (Dec 28, 2026): RT is an analog trigger and
+        // InputPlumber streams value updates while it is held;
+        // the dispatch fired confirm on every update, so one
+        // hold typed the highlighted key once per event. The
+        // shot gate must pass exactly one edge per press.
+        let mut st = shown_state();
+        // A held trigger's stream: ramp + jitter, all >= 0.5.
+        let stream = [0.55, 0.62, 0.71, 0.83, 0.9, 0.97, 1.0, 0.99, 1.0, 0.98];
+        let edges: Vec<bool> = stream
+            .iter()
+            .map(|&v| st.shot_edge(Shot::Confirm, v))
+            .collect();
+        assert_eq!(edges.iter().filter(|&&e| e).count(), 1);
+        assert!(edges[0]);
+        // The hysteresis band does not re-arm the gate.
+        assert!(!st.shot_edge(Shot::Confirm, 0.4));
+        assert!(!st.shot_edge(Shot::Confirm, 1.0));
+        // A release re-arms; the next press fires again.
+        assert!(!st.shot_edge(Shot::Confirm, 0.0));
+        assert!(st.shot_edge(Shot::Confirm, 1.0));
+        // Every single-shot action gates independently.
+        for shot in [Shot::Shift, Shot::Enter, Shot::Space, Shot::Layer] {
+            assert!(st.shot_edge(shot, 1.0), "{shot:?} first press");
+            assert!(!st.shot_edge(shot, 1.0), "{shot:?} held");
+            assert!(!st.shot_edge(shot, 0.0), "{shot:?} release");
+            assert!(st.shot_edge(shot, 1.0), "{shot:?} second press");
+        }
+    }
+
+    #[test]
+    fn confirm_through_the_gate_clicks_once_per_hold() {
+        // The dispatch shape main.rs uses (gate, then act): a
+        // simulated 20-event hold stream produces exactly one
+        // click; a second press after release produces one more.
+        let mut st = shown_state();
+        let mut clicks = 0;
+        for i in 0..20 {
+            let v = (0.6 + i as f64 * 0.02).min(1.0);
+            if st.shot_edge(Shot::Confirm, v) {
+                let fx = st.confirm();
+                clicks += fx.iter().filter(|e| matches!(e, Effect::Click)).count();
+            }
+        }
+        assert_eq!(clicks, 1);
+        assert!(!st.shot_edge(Shot::Confirm, 0.0));
+        if st.shot_edge(Shot::Confirm, 1.0) {
+            let fx = st.confirm();
+            clicks += fx.iter().filter(|e| matches!(e, Effect::Click)).count();
+        }
+        assert_eq!(clicks, 2);
+        // Enter and Space through the gate likewise: one effect
+        // per press, however long the stream runs.
+        for (shot, want) in [(Shot::Enter, "Return"), (Shot::Space, "space")] {
+            let mut fx_all = Vec::new();
+            for _ in 0..10 {
+                if st.shot_edge(shot, 1.0) {
+                    fx_all.extend(if shot == Shot::Enter {
+                        st.enter()
+                    } else {
+                        st.space()
+                    });
+                }
+            }
+            assert_eq!(fx_all, vec![Effect::Key(want)], "{shot:?}");
+            assert!(!st.shot_edge(shot, 0.0));
+        }
+    }
+
+    #[test]
+    fn hide_rearms_the_shot_gates() {
+        // A latch stuck down across a hide must not eat the
+        // first press of the next show.
+        let mut st = shown_state();
+        assert!(st.shot_edge(Shot::Confirm, 1.0));
+        st.on_hide();
+        let rect = Rect { x: 0.0, y: 588.0, w: 1280.0, h: 132.0 };
+        st.on_show(Some(rect), true);
+        assert!(st.shot_edge(Shot::Confirm, 1.0));
     }
 
     #[test]

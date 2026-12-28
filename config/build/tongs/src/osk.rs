@@ -568,10 +568,33 @@ impl OskState {
         out
     }
 
-    /// RT: press the highlighted key. The click lands at the
-    /// resting pointer (the current cell's centre). Layer keys
-    /// move the model; the Emoji layout key suspends step mode
-    /// (spec 6.7.7).
+    /// A hop to the current cell's centre, when step mode is
+    /// engaged: the daemon uses this to repair the resting
+    /// pointer after a show, because the show-time hop itself
+    /// is not reliable (see on_show's caller in main.rs: the
+    /// hop is issued before the InputPlumber profile swap and
+    /// the wvkbd surface map, and a motion sent in that window
+    /// does not survive — the pointer is found afterwards at
+    /// its pre-show position; verified on device Dec 28, 2026).
+    pub fn current_hop(&self) -> Vec<Effect> {
+        if !self.step_active {
+            return Vec::new();
+        }
+        match self.cell_centre() {
+            Some((x, y)) => vec![Effect::MoveTo(x, y)],
+            None => Vec::new(),
+        }
+    }
+
+    /// RT: press the highlighted key. The click is preceded by
+    /// a hop to the current cell's centre: the resting pointer
+    /// is the highlight only as long as nothing disturbed it,
+    /// and two things do — the show-time hop can be lost in
+    /// the profile-swap window (see current_hop), and the free
+    /// right-stick pointer can drift it while the OSK is up.
+    /// Re-asserting makes RT press the model's cell, always.
+    /// Layer keys move the model; the Emoji layout key
+    /// suspends step mode (spec 6.7.7).
     pub fn confirm(&mut self) -> Vec<Effect> {
         if !self.step_active {
             return Vec::new();
@@ -580,7 +603,8 @@ impl OskState {
             return Vec::new();
         };
         let kd = grid[self.cell.0][self.cell.1];
-        let mut out = vec![Effect::Click];
+        let mut out = self.current_hop();
+        out.push(Effect::Click);
         match kd.kind {
             KeyKind::NextLayer => {
                 // From the letters layer this is the modelled
@@ -945,13 +969,86 @@ mod tests {
         }
         assert_eq!(st.cell_label(), Some("NextLayer"));
         let fx = st.confirm();
-        assert_eq!(fx[0], Effect::Click);
+        // Confirm re-asserts the cell centre before clicking.
+        assert_eq!(fx[0], Effect::MoveTo(1280.0 * (2.0 / 48.0), 703.5));
+        assert_eq!(fx[1], Effect::Click);
         assert_eq!(st.layer(), Layer::Special);
         assert!(st.step_active);
         // Menu switches back to letters.
         let fx = st.layer_key();
         assert_eq!(fx[0], Effect::MoveTo(1280.0 * (0.5 / 13.0), 703.5));
         assert_eq!(st.layer(), Layer::Landscape);
+    }
+
+    #[test]
+    fn confirm_reasserts_the_cell_centre_before_clicking() {
+        // Regression (Dec 28, 2026): the first confirm after a
+        // show clicked the key the pointer had been resting on
+        // before the show (the show-time hop is issued before
+        // the InputPlumber profile swap and does not survive
+        // that window). Confirm must therefore re-assert the
+        // model's cell centre immediately before the click, so
+        // RT presses the model's cell whatever the ambient
+        // pointer has done.
+        let mut st = shown_state();
+        let fx = st.confirm();
+        assert_eq!(fx.len(), 2);
+        // Space centre, the home cell (see
+        // home_is_space_and_centre_matches_spec).
+        match fx[0] {
+            Effect::MoveTo(x, y) => {
+                assert!((x - 1280.0 * 6.5 / 12.0).abs() < 0.01, "x={x}");
+                assert!((y - 703.5).abs() < 0.01, "y={y}");
+            }
+            _ => panic!("expected a re-asserting hop, got {:?}", fx[0]),
+        }
+        assert_eq!(fx[1], Effect::Click);
+        // And after stepping, the re-asserted hop is the NEW
+        // cell's centre (b: offset 30/52 of the width, row 3).
+        let t = Instant::now();
+        st.direction_event(Dir::Up, 1.0, t);
+        st.direction_event(Dir::Up, 0.0, t);
+        assert_eq!(st.cell_label(), Some("b"));
+        let fx = st.confirm();
+        match fx[0] {
+            Effect::MoveTo(x, y) => {
+                assert!((x - 1280.0 * (30.0 / 52.0)).abs() < 0.01, "x={x}");
+                assert!((y - 670.5).abs() < 0.01, "y={y}");
+            }
+            _ => panic!("expected a re-asserting hop, got {:?}", fx[0]),
+        }
+        assert_eq!(fx[1], Effect::Click);
+    }
+
+    #[test]
+    fn current_hop_tracks_the_model_cell() {
+        // The daemon's post-swap repair hop: the model's
+        // current cell centre while step mode is engaged,
+        // nothing otherwise.
+        let mut st = shown_state();
+        let hop = st.current_hop();
+        assert_eq!(hop.len(), 1);
+        match hop[0] {
+            Effect::MoveTo(x, y) => {
+                assert!((x - 1280.0 * 6.5 / 12.0).abs() < 0.01, "x={x}");
+                assert!((y - 703.5).abs() < 0.01, "y={y}");
+            }
+            _ => panic!("expected a hop, got {:?}", hop[0]),
+        }
+        let t = Instant::now();
+        st.direction_event(Dir::Up, 1.0, t);
+        st.direction_event(Dir::Up, 0.0, t);
+        let hop = st.current_hop();
+        assert_eq!(hop.len(), 1);
+        match hop[0] {
+            Effect::MoveTo(x, y) => {
+                assert!((x - 1280.0 * (30.0 / 52.0)).abs() < 0.01, "x={x}");
+                assert!((y - 670.5).abs() < 0.01, "y={y}");
+            }
+            _ => panic!("expected a hop, got {:?}", hop[0]),
+        }
+        st.on_hide();
+        assert!(st.current_hop().is_empty());
     }
 
     #[test]

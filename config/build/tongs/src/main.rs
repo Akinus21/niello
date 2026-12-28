@@ -250,27 +250,101 @@ fn osk_set(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, show: bool) {
             None => (None, (0, 0)),
         };
         let probe_ok = rect.is_some() && tongs::vpointer::probe(extent);
-        let (effects, engaged) = match shared.lock() {
+        let (effects, engaged, gen) = match shared.lock() {
             Ok(mut sh) => {
                 sh.osk_extent = extent;
+                sh.osk_gen += 1;
+                let gen = sh.osk_gen;
                 let fx = sh.osk.on_show(rect, probe_ok);
-                (fx, sh.osk.step_active)
+                (fx, sh.osk.step_active, Some(gen))
             }
-            Err(_) => (Vec::new(), false),
+            Err(_) => (Vec::new(), false, None),
         };
         eprintln!(
             "tongs: osk: shown; step mode {}",
             if engaged { "engaged" } else { "off (probe or outputs)" }
         );
         exec_osk_effects(effects, extent);
+        // The hop just issued cannot be trusted: it is sent
+        // before the reconciler's InputPlumber profile swap
+        // (measured at ~140 ms after the show) and before
+        // wvkbd's surface settles, and a motion sent in that
+        // window does not survive — after a show the pointer
+        // is found at its pre-show position, so the first
+        // confirm clicked whatever key it had been resting on
+        // (Dec 28, 2026; hops issued after the swap land
+        // exactly). Confirm re-asserts the cell before
+        // clicking, so typing is correct regardless; this
+        // repair thread restores the visible resting highlight
+        // once the swap has actually landed.
+        if engaged {
+            if let Some(gen) = gen {
+                spawn_osk_hop_repair(Arc::clone(shared), gen);
+            }
+        }
     } else {
         set_osk(false);
         if let Ok(mut sh) = shared.lock() {
+            sh.osk_gen += 1;
             sh.osk.on_hide();
         }
         eprintln!("tongs: osk: hidden");
     }
     signal.bump();
+}
+
+/// One-shot repair of the show-time pointer hop (see osk_set):
+/// wait until InputPlumber reports the osk profile on the
+/// composite device (3 s timeout), then re-assert the model's
+/// current cell centre as the resting pointer, provided this
+/// show is still the live one and step mode is still engaged.
+/// Polling the device property (rather than sleeping a fixed
+/// delay) keeps the repair on the far side of the swap that
+/// eats the original hop.
+fn spawn_osk_hop_repair(shared: Arc<Mutex<Shared>>, gen: u64) {
+    let spawned = std::thread::Builder::new()
+        .name("tongs-osk-hop-repair".into())
+        .spawn(move || {
+            let ip = InputPlumber::new();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let mut observed = false;
+            while Instant::now() < deadline {
+                let devices = ip.composite_devices().unwrap_or_default();
+                if let Some(dev) = devices.first() {
+                    if ip.get_profile_name(dev).as_deref()
+                        == Some(tongs::mode::PROFILE_OSK)
+                    {
+                        observed = true;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let (effects, extent) = match shared.lock() {
+                Ok(sh) => {
+                    if sh.osk_gen != gen || !sh.osk.shown || !sh.osk.step_active {
+                        return;
+                    }
+                    (sh.osk.current_hop(), sh.osk_extent)
+                }
+                Err(_) => return,
+            };
+            if !effects.is_empty() {
+                eprintln!(
+                    "tongs: osk: hop repair: re-asserted the resting hop \
+                     (profile swap {})",
+                    if observed {
+                        "observed"
+                    } else {
+                        "not observed within 3 s"
+                    }
+                );
+                exec_osk_effects(effects, extent);
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("tongs: osk: hop repair: cannot spawn thread: {e}");
+    }
 }
 
 fn osk_toggle(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>) {
@@ -817,6 +891,11 @@ struct Shared {
     /// Pinned OSK height from the override table ([osk] in
     /// tongs.toml; default 132, spec 6.7.3).
     osk_height: u32,
+    /// OSK transition generation, bumped on every show and
+    /// hide. The post-swap hop-repair thread (see osk_set)
+    /// captures it at show time and aborts if it has moved:
+    /// a newer transition has superseded its show.
+    osk_gen: u64,
     /// Keys layer index (spec 8.8, Dec 28, 2026): 0 is the
     /// base shell profile; 1..=MAX_LAYER are the keys layers.
     /// While the mode is Shell, the reconciler holds
@@ -1512,6 +1591,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         osk: OskState::new(),
         osk_extent: (0, 0),
         osk_height: load_overrides().osk_height(),
+        osk_gen: 0,
         layer: 0,
         l3_hold: XHold::default(),
     }));

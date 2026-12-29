@@ -67,24 +67,24 @@ pub fn stick_interval(deflection: f64) -> Duration {
     Duration::from_secs_f64(slow + (fast - slow) * frac)
 }
 
-/// Free-pointer speed in logical px/s while the OSK is up: the
-/// right stick used to be InputPlumber's relative mouse at
-/// 800 pps in the osk profile; since the focus flip (below) it
-/// is integrated by the model instead, at the same speed, so
-/// the model always knows where the pointer is.
-pub const FREE_POINTER_SPEED: f64 = 800.0;
-
-/// Logical focus while the OSK is up (Gabriel, Dec 29, 2026):
-/// the pad is always in the niello-osk profile, but RT's
-/// meaning flips with where the pointer is. Keyboard: RT
-/// presses the highlighted key. App: RT is a plain left click
-/// at the pointer's actual position, delivered to the app
-/// window under it. A step input flips App -> Keyboard (and
-/// hops the pointer back onto the grid); a click outside the
-/// OSK rectangle flips Keyboard -> App. The sub-state lives
-/// only in the model — no InputPlumber profile swap — so the
-/// flip is instant and the profile precedence (capture > osk >
-/// keys layer > mode) is untouched.
+/// Logical focus while the OSK is up. This began (Dec 29,
+/// 2026) as a two-state design: Keyboard (RT presses the
+/// highlighted key) and App (RT is a plain click at the
+/// pointer's actual position), flipped by step input and by
+/// where RT landed. The App half was WITHDRAWN the same day,
+/// when the physical pad path was finally traced end to end:
+/// InputPlumber 0.86.1 cannot deliver axis values to a daemon
+/// under custom event names (see stick_event's note), so the
+/// right stick's deflections never reached the model, the
+/// model could not know where the pointer was, and position-
+/// based RT routing was unfounded on real hardware. The right
+/// stick is InputPlumber's relative mouse again (the profile
+/// maps it to mouse motion, as it did before the flip), and
+/// RT always presses the highlighted key. The enum and the
+/// daemon's flip toast remain, with App unreachable, so the
+/// routing can return if a real pointer-position source ever
+/// exists; the profile precedence (capture > osk > keys layer
+/// > mode) is untouched either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OskFocus {
     #[default]
@@ -347,30 +347,26 @@ pub struct OskState {
     cell: (usize, usize),
     rect: Option<Rect>,
     /// Logical focus sub-state (see OskFocus): Keyboard on
-    /// every show; flips to App on a click outside the OSK
-    /// rectangle and back to Keyboard on any step or on a
-    /// click inside the rectangle.
+    /// every show, and Keyboard throughout — the App state is
+    /// unreachable since the position-based routing was
+    /// withdrawn (see the enum's note).
     focus: OskFocus,
-    /// The pointer's position as the model knows it. While
-    /// step mode is engaged the model issues ALL pointer
-    /// motion — grid hops through the actuator and the free
-    /// right stick integrated in tick — so this is exact, not
-    /// an estimate. (A touchscreen tap moves the compositor's
-    /// pointer without the model seeing it; the next hop or
-    /// step re-syncs, and a tap is itself a direct app
-    /// interaction, so the desync window is benign.)
+    /// The pointer's position as the model knows it: where
+    /// the model's own hops leave it (the current cell's
+    /// centre). The right stick moves the real pointer as
+    /// InputPlumber mouse motion, which the model cannot
+    /// observe; that is exactly why confirm re-asserts the
+    /// cell centre before clicking instead of trusting any
+    /// tracked position.
     pointer: Option<(f64, f64)>,
     /// Logical size of the output the OSK sits on, captured at
-    /// show time; the free pointer clamps to it.
+    /// show time. (It bounded the model's free-pointer
+    /// integration until that was withdrawn; retained as
+    /// show-time state.)
+    #[allow(dead_code)]
     output: Option<(f64, f64)>,
-    /// Right-stick deflection per direction (0.0..=1.0),
-    /// indexed by dir_idx; integrated into pointer motion by
-    /// tick at FREE_POINTER_SPEED.
-    ptr_axis: [f64; 4],
-    /// When tick last ran, for the motion integration step.
-    last_tick: Option<Instant>,
     /// Left-stick deflection per direction (0.0..=1.0),
-    /// indexed by dir_idx: the latest value each ui_osk_*
+    /// indexed by dir_idx: the latest value each ui_*
     /// direction event carried. The stick is the only step
     /// source (Gabriel, Dec 29, 2026: the D-pad sends plain
     /// arrow keys to the app from the profile and never
@@ -508,8 +504,8 @@ impl OskState {
     /// mode engages only when both are good (spec 6.7.4). On
     /// engagement the highlight homes to Space and the pointer
     /// hops there. Logical focus starts at Keyboard on every
-    /// show (the pre-flip behaviour). `output` is the output's
-    /// logical size, the free pointer's clamp bounds.
+    /// show. `output` is the output's logical size, recorded
+    /// with the show.
     pub fn on_show(
         &mut self,
         rect: Option<Rect>,
@@ -523,8 +519,6 @@ impl OskState {
         self.focus = OskFocus::Keyboard;
         self.pointer = None;
         self.output = output;
-        self.ptr_axis = [0.0; 4];
-        self.last_tick = None;
         self.stick_axis = [0.0; 4];
         self.stick_held = None;
         self.held_caret = None;
@@ -553,8 +547,6 @@ impl OskState {
         self.focus = OskFocus::Keyboard;
         self.pointer = None;
         self.output = None;
-        self.ptr_axis = [0.0; 4];
-        self.last_tick = None;
         self.stick_axis = [0.0; 4];
         self.stick_held = None;
         self.held_caret = None;
@@ -649,11 +641,27 @@ impl OskState {
         }
     }
 
-    /// A left-stick direction event (ui_osk_up/down/left/
-    /// right from the niello-osk profile): `value` is the
-    /// stick's deflection along that direction, streamed by
+    /// A left-stick direction event (ui_up/down/left/right
+    /// from the niello-osk profile): `value` is the stick's
+    /// deflection along that direction, streamed by
     /// InputPlumber while the stick is off centre and falling
-    /// to ~0 as it returns. The model tracks all four
+    /// to ~0 as it returns.
+    ///
+    /// The event names are InputPlumber's BUILT-IN directional
+    /// actions, and that is load-bearing, not cosmetic
+    /// (root-caused Dec 29, 2026, from the pinned v0.86.1
+    /// source): an axis source translated to a dbus target
+    /// carries its value through as a Vector2, and the dbus
+    /// target unpacks a Vector2 into a directional magnitude
+    /// ONLY for the four built-in actions (src/input/event/
+    /// dbus.rs, dbus_event_from_value). A custom name (the
+    /// ui_osk_* names this used until Dec 29, 2026) gets no
+    /// value at all and the event is silently dropped inside
+    /// InputPlumber — no signal, no log — so physical stick
+    /// stepping never reached the daemon at all. Buttons and
+    /// triggers are unaffected (Bool/Float values pass for any
+    /// name), which is why every other OSK control worked
+    /// while the stick did not. The model tracks all four
     /// deflections and steps the DOMINANT direction — the one
     /// pushed hardest:
     ///
@@ -675,12 +683,10 @@ impl OskState {
     ///
     /// The axis state is tracked even while step mode is off
     /// (a release is never missed), but steps only land while
-    /// step mode is engaged. A step is a claim on the
-    /// keyboard: from the App sub-state it flips logical
-    /// focus back and the step's hop snaps the pointer onto
-    /// the grid (focus flip, Dec 29, 2026). The D-pad cannot
-    /// flip focus: its presses are plain arrow keys delivered
-    /// by the profile to the app and never reach the model.
+    /// step mode is engaged. A step's hop snaps the pointer
+    /// onto the grid. The D-pad never reaches the model: its
+    /// presses are plain arrow keys delivered by the profile
+    /// to the app.
     pub fn stick_event(&mut self, dir: Dir, value: f64, now: Instant) -> Vec<Effect> {
         self.stick_axis[dir_idx(dir)] = value.clamp(0.0, 1.0);
         if !self.step_active {
@@ -733,42 +739,6 @@ impl OskState {
     /// Backspace repeater and the caret repeater.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
-        // Free-pointer integration (focus flip, Dec 29, 2026):
-        // the right stick's deflection, integrated at
-        // FREE_POINTER_SPEED and clamped to the output. Runs
-        // in both sub-states — in App it aims the next click,
-        // in Keyboard it aims the click that flips to App.
-        // Motion alone never flips focus; only steps and
-        // clicks do.
-        let dt = match self.last_tick {
-            Some(t) => now.duration_since(t).min(Duration::from_millis(100)),
-            None => Duration::ZERO,
-        };
-        self.last_tick = Some(now);
-        if self.step_active && dt > Duration::ZERO {
-            let dx = self.ptr_axis[dir_idx(Dir::Right)]
-                - self.ptr_axis[dir_idx(Dir::Left)];
-            let dy = self.ptr_axis[dir_idx(Dir::Down)]
-                - self.ptr_axis[dir_idx(Dir::Up)];
-            let len = (dx * dx + dy * dy).sqrt();
-            if len > 0.0 {
-                let dist = FREE_POINTER_SPEED * len.min(1.0) * dt.as_secs_f64();
-                let start = self.pointer.or_else(|| self.cell_centre());
-                if let (Some((px, py)), Some(rect)) = (start, self.rect) {
-                    let (mut nx, mut ny) = (px + dx / len * dist, py + dy / len * dist);
-                    let top = match self.output {
-                        Some((_, oh)) => rect.y + rect.h - oh,
-                        None => 0.0,
-                    };
-                    nx = nx.clamp(rect.x, rect.x + rect.w);
-                    ny = ny.clamp(top, rect.y + rect.h);
-                    if (nx - px).abs() > 0.01 || (ny - py).abs() > 0.01 {
-                        self.pointer = Some((nx, ny));
-                        out.push(Effect::MoveTo(nx, ny));
-                    }
-                }
-            }
-        }
         if self.step_active {
             if let Some((dir, last)) = self.stick_held {
                 // The rate follows the CURRENT deflection, so
@@ -816,21 +786,6 @@ impl OskState {
         }
         self.track(&out);
         out
-    }
-
-    /// A right-stick deflection for the free pointer (focus
-    /// flip, Dec 29, 2026). The osk profile maps the stick's
-    /// four directions to ui_osk_ptr_* events carrying the
-    /// axis deflection; the model stores it per direction and
-    /// tick integrates it into pointer motion. A small floor
-    /// below the profile's deadzone treats drift as released.
-    pub fn pointer_event(&mut self, dir: Dir, value: f64) {
-        let v = if value < 0.12 {
-            0.0
-        } else {
-            value.clamp(0.0, 1.0)
-        };
-        self.ptr_axis[dir_idx(dir)] = v;
     }
 
     /// A hop to the current cell's centre, when step mode is
@@ -904,28 +859,23 @@ impl OskState {
         out
     }
 
-    /// RT, routed by pointer position (focus flip, Dec 29,
-    /// 2026): the daemon's ui_osk_confirm dispatch calls this
-    /// (through the single-shot gate), never confirm()
-    /// directly. Pointer OUTSIDE the OSK rectangle: a plain
-    /// left click at the pointer's actual position — no hop —
-    /// delivered to the app window under it (niri's
-    /// click-to-focus then gives that window focus naturally),
-    /// and logical focus flips to App. Pointer INSIDE the
-    /// rectangle (boundary included, see Rect::contains):
-    /// the highlighted key is pressed as always, and logical
-    /// focus is (or stays) Keyboard. With no tracked position
-    /// the keyboard path is taken, matching the pre-flip
-    /// behaviour exactly.
+    /// RT: press the highlighted key. The daemon's
+    /// ui_osk_confirm dispatch calls this (through the
+    /// single-shot gate), never confirm() directly. This once
+    /// routed by pointer position (the Dec 29, 2026 focus
+    /// flip: a click outside the OSK rectangle went to the app
+    /// and flipped focus to App); that routing is withdrawn
+    /// because the position it routed on could never exist on
+    /// the physical path — InputPlumber 0.86.1 drops axis
+    /// events addressed to custom dbus names (see
+    /// stick_event), so the right stick's deflections never
+    /// arrived and the tracked position was fiction. The right
+    /// stick is the profile's relative mouse again, and RT
+    /// always presses the highlighted key, exactly as it did
+    /// before the flip.
     pub fn confirm_press(&mut self) -> Vec<Effect> {
         if !self.step_active {
             return Vec::new();
-        }
-        if let (Some(pos), Some(rect)) = (self.pointer, self.rect) {
-            if !rect.contains(pos) {
-                self.focus = OskFocus::App;
-                return vec![Effect::Click];
-            }
         }
         self.focus = OskFocus::Keyboard;
         self.confirm()
@@ -1106,20 +1056,6 @@ mod tests {
         assert!(st.step_active);
         assert_eq!(fx.len(), 1);
         st
-    }
-
-    /// Drive the free pointer with a held stick direction for
-    /// `ms` of model time (20 ms ticks), then release it.
-    fn drive_pointer(st: &mut OskState, dir: Dir, t: Instant, ms: u64) {
-        st.pointer_event(dir, 1.0);
-        let mut now = t;
-        // The first tick only arms last_tick (dt = 0).
-        st.tick(now);
-        for _ in 0..(ms / 20) {
-            now += Duration::from_millis(20);
-            st.tick(now);
-        }
-        st.pointer_event(dir, 0.0);
     }
 
     #[test]
@@ -1719,65 +1655,32 @@ mod tests {
     }
 
     #[test]
-    fn free_pointer_moves_and_clamps_to_the_output() {
+    fn confirm_always_presses_the_highlighted_key() {
+        // Since the focus flip's position routing was
+        // withdrawn (Dec 29, 2026: InputPlumber 0.86.1 drops
+        // axis events addressed to custom dbus names, so the
+        // right stick's position can never be known to the
+        // model), RT is the highlighted key's press wherever
+        // any tracked position claims the pointer is: the
+        // confirm re-asserts the cell centre and clicks it.
         let mut st = shown_state();
-        let t = Instant::now();
-        // 800 px/s for 200 ms of ticks: 160 px right.
-        drive_pointer(&mut st, Dir::Right, t, 200);
-        let (x, y) = st.pointer_pos().unwrap();
-        assert!((x - (1280.0 * 6.5 / 12.0 + 160.0)).abs() < 1.0, "x={x}");
-        assert!((y - 703.5).abs() < 0.01, "y={y}");
-        // Held long enough, the pointer clamps at the edges:
-        // right edge of the output, then the top edge (y = 0).
-        drive_pointer(&mut st, Dir::Right, t, 2000);
-        let (x, _) = st.pointer_pos().unwrap();
-        assert_eq!(x, 1280.0);
-        drive_pointer(&mut st, Dir::Up, t, 2000);
-        let (_, y) = st.pointer_pos().unwrap();
-        assert_eq!(y, 0.0);
-        // Motion alone never flips focus.
-        assert_eq!(st.focus(), OskFocus::Keyboard);
+        for pos in [(640.0, 100.0), (640.0, 587.9), (640.0, 588.0), (640.0, 700.0)] {
+            st.pointer = Some(pos);
+            let fx = st.confirm_press();
+            assert_eq!(fx.len(), 2, "confirm re-asserts + clicks at {pos:?}");
+            assert_eq!(fx[1], Effect::Click);
+            assert_eq!(st.focus(), OskFocus::Keyboard);
+        }
     }
 
     #[test]
-    fn click_outside_the_rect_flips_to_app_with_a_plain_click() {
+    fn step_hops_to_the_grid_and_confirm_types() {
         let mut st = shown_state();
         let t = Instant::now();
-        // Aim the free pointer above the OSK (Space centre is
-        // y=703.5; the rect starts at y=588; 300 ms at 800
-        // px/s travels 240 px, to y=463.5).
-        drive_pointer(&mut st, Dir::Up, t, 300);
-        let (_, y) = st.pointer_pos().unwrap();
-        assert!(y < 588.0, "pointer should be in the app area, y={y}");
-        // RT there is a plain click at the actual position:
-        // exactly one Click, no re-asserting hop, and logical
-        // focus flips to App.
-        let fx = st.confirm_press();
-        assert_eq!(fx, vec![Effect::Click]);
-        assert_eq!(st.focus(), OskFocus::App);
-        // Repeated RT clicks in the app keep clicking there;
-        // nothing flips back on its own.
-        let fx = st.confirm_press();
-        assert_eq!(fx, vec![Effect::Click]);
-        assert_eq!(st.focus(), OskFocus::App);
-    }
-
-    #[test]
-    fn step_from_app_flips_to_keyboard_and_hops_to_the_grid() {
-        let mut st = shown_state();
-        let t = Instant::now();
-        drive_pointer(&mut st, Dir::Up, t, 300);
-        st.confirm_press();
-        assert_eq!(st.focus(), OskFocus::App);
-        // One stick step: focus flips back and the pointer
-        // snaps onto the grid (the step's hop), landing on the
-        // new cell (, — left of Space's row position is the
-        // cell the step rule picks; assert it is A cell inside
-        // the OSK rows, not the app-area position). Since
-        // Dec 29, 2026 the stick is the only step source, so
-        // it is the only input that can make this flip: the
-        // D-pad's arrow keys are app input and never reach
-        // the model.
+        // One stick step: the pointer snaps onto the grid
+        // (the step's hop), landing on a cell inside the OSK
+        // rows. The stick is the only step source: the D-pad's
+        // arrow keys are app input and never reach the model.
         let fx = st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.focus(), OskFocus::Keyboard);
         assert_eq!(fx.len(), 1);
@@ -1789,7 +1692,7 @@ mod tests {
             _ => panic!("expected the step hop, got {:?}", fx[0]),
         }
         st.stick_event(Dir::Right, 0.0, t);
-        // And RT types again: the keyboard confirm path
+        // And RT types: the keyboard confirm path
         // (re-assert + click).
         let fx = st.confirm_press();
         assert_eq!(fx.len(), 2);
@@ -1798,80 +1701,27 @@ mod tests {
     }
 
     #[test]
-    fn click_inside_the_rect_from_app_confirms_the_key() {
+    fn single_shot_gate_holds_for_confirms() {
+        // The daemon's dispatch shape (gate, then act): a held
+        // RT stream produces exactly one key confirm; after
+        // release, the next press produces exactly one more.
         let mut st = shown_state();
-        let t = Instant::now();
-        drive_pointer(&mut st, Dir::Up, t, 300);
-        st.confirm_press();
-        assert_eq!(st.focus(), OskFocus::App);
-        // Aim back down into the keyboard and press RT: the
-        // highlighted key is confirmed (hop + click), focus
-        // returns to Keyboard.
-        drive_pointer(&mut st, Dir::Down, t, 300);
-        let (_, y) = st.pointer_pos().unwrap();
-        assert!(y >= 588.0, "pointer should be back on the OSK, y={y}");
-        let fx = st.confirm_press();
-        assert_eq!(fx.len(), 2);
-        match fx[0] {
-            Effect::MoveTo(x, y) => {
-                // The model's cell is still Space (no step
-                // happened): its centre.
-                assert!((x - 1280.0 * 6.5 / 12.0).abs() < 0.01, "x={x}");
-                assert!((y - 703.5).abs() < 0.01, "y={y}");
-            }
-            _ => panic!("expected the re-asserting hop, got {:?}", fx[0]),
-        }
-        assert_eq!(fx[1], Effect::Click);
-        assert_eq!(st.focus(), OskFocus::Keyboard);
-    }
-
-    #[test]
-    fn the_boundary_row_belongs_to_the_keyboard() {
-        let mut st = shown_state();
-        // Exactly on the rectangle's top edge (y = 588): the
-        // OSK surface owns that row, so RT confirms the key.
-        st.pointer = Some((640.0, 588.0));
-        let fx = st.confirm_press();
-        assert_eq!(fx.len(), 2);
-        assert_eq!(st.focus(), OskFocus::Keyboard);
-        // A hair above it is the app's: plain click, App.
-        st.pointer = Some((640.0, 587.9));
-        let fx = st.confirm_press();
-        assert_eq!(fx, vec![Effect::Click]);
-        assert_eq!(st.focus(), OskFocus::App);
-    }
-
-    #[test]
-    fn single_shot_gate_holds_across_flips() {
-        // The daemon's dispatch shape (gate, then act) driven
-        // across a flip: a held RT stream outside the rect
-        // produces exactly one app click; after release, a
-        // press inside the rect produces exactly one key
-        // confirm. The gate is not reset by the flip.
-        let mut st = shown_state();
-        let t = Instant::now();
-        drive_pointer(&mut st, Dir::Up, t, 300);
-        let mut clicks = 0;
+        let mut confirms = 0;
         for i in 0..20 {
             let v = (0.6 + i as f64 * 0.02).min(1.0);
             if st.shot_edge(Shot::Confirm, v) {
-                clicks += st
-                    .confirm_press()
-                    .iter()
-                    .filter(|e| matches!(e, Effect::Click))
-                    .count();
+                let fx = st.confirm_press();
+                confirms += fx.iter().filter(|e| matches!(e, Effect::Click)).count();
+                assert_eq!(fx.len(), 2, "keyboard confirm re-asserts + clicks");
             }
         }
-        assert_eq!(clicks, 1);
-        assert_eq!(st.focus(), OskFocus::App);
+        assert_eq!(confirms, 1);
         assert!(!st.shot_edge(Shot::Confirm, 0.0));
-        st.pointer = Some((640.0, 700.0));
         let mut confirms = 0;
         for _ in 0..10 {
             if st.shot_edge(Shot::Confirm, 1.0) {
                 let fx = st.confirm_press();
                 confirms += fx.iter().filter(|e| matches!(e, Effect::Click)).count();
-                assert_eq!(fx.len(), 2, "keyboard confirm re-asserts + clicks");
             }
         }
         assert_eq!(confirms, 1);
@@ -1881,10 +1731,7 @@ mod tests {
     #[test]
     fn hide_resets_focus_and_pointer() {
         let mut st = shown_state();
-        let t = Instant::now();
-        drive_pointer(&mut st, Dir::Up, t, 300);
         st.confirm_press();
-        assert_eq!(st.focus(), OskFocus::App);
         st.on_hide();
         assert_eq!(st.focus(), OskFocus::Keyboard);
         assert_eq!(st.pointer_pos(), None);

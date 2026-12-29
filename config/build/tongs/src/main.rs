@@ -688,13 +688,17 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
 /// streamed event (Dec 28, 2026). Dismiss is an action on the
 /// daemon, not a model effect.
 ///
-/// The focus flip (Dec 29, 2026) also routes here: confirm
-/// goes through the model's position routing (confirm_press —
-/// a click outside the OSK rectangle is a plain app click and
-/// flips logical focus to App; a step flips it back), the
-/// right stick's ui_osk_ptr_* events feed the model's free
-/// pointer, and a flip across this event is journaled and
-/// toasted by announce_osk_focus.
+/// The stick's step events also route here, under
+/// InputPlumber's built-in directional names (ui_up /
+/// ui_down / ui_left / ui_right): those are the ONLY names an
+/// axis source can reach a daemon with, because the dbus
+/// target unpacks an axis Vector2 value only for the four
+/// built-in actions — custom names are silently dropped
+/// inside InputPlumber 0.86.1 (root-caused Dec 29, 2026; see
+/// osk.rs stick_event). Only the niello-osk profile maps an
+/// axis to them, so they can only arrive while the OSK is up.
+/// The focus-flip toast machinery below stays wired but
+/// inert: focus no longer flips (see osk.rs OskFocus).
 fn handle_osk_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
@@ -713,30 +717,10 @@ fn handle_osk_event(
         Ok(mut sh) => {
             let focus_before = sh.osk.focus();
             let fx = match event {
-                "ui_osk_up" => sh.osk.stick_event(Dir::Up, value, now),
-                "ui_osk_down" => sh.osk.stick_event(Dir::Down, value, now),
-                "ui_osk_left" => sh.osk.stick_event(Dir::Left, value, now),
-                "ui_osk_right" => sh.osk.stick_event(Dir::Right, value, now),
-                // The right stick is the free pointer (focus
-                // flip, Dec 29, 2026): the model integrates the
-                // deflection in its tick and tracks the exact
-                // position RT's routing depends on.
-                "ui_osk_ptr_up" => {
-                    sh.osk.pointer_event(Dir::Up, value);
-                    Vec::new()
-                }
-                "ui_osk_ptr_down" => {
-                    sh.osk.pointer_event(Dir::Down, value);
-                    Vec::new()
-                }
-                "ui_osk_ptr_left" => {
-                    sh.osk.pointer_event(Dir::Left, value);
-                    Vec::new()
-                }
-                "ui_osk_ptr_right" => {
-                    sh.osk.pointer_event(Dir::Right, value);
-                    Vec::new()
-                }
+                "ui_up" => sh.osk.stick_event(Dir::Up, value, now),
+                "ui_down" => sh.osk.stick_event(Dir::Down, value, now),
+                "ui_left" => sh.osk.stick_event(Dir::Left, value, now),
+                "ui_right" => sh.osk.stick_event(Dir::Right, value, now),
                 "ui_osk_confirm" => {
                     if sh.osk.shot_edge(Shot::Confirm, value) {
                         sh.osk.confirm_press()
@@ -817,9 +801,12 @@ fn handle_osk_event(
     signal.bump();
 }
 
-/// Route one pad event into the OSK machinery: ui_action (X)
-/// and every ui_osk_* event. Returns true when the event was
-/// consumed. Used by the InputPlumber watcher and by the
+/// Route one pad event into the OSK machinery: ui_action (X),
+/// every ui_osk_* event, and the four built-in directional
+/// names (ui_up / ui_down / ui_left / ui_right) that carry the
+/// left stick's steps — the only axis events InputPlumber can
+/// deliver (see handle_osk_event). Returns true when the event
+/// was consumed. Used by the InputPlumber watcher and by the
 /// daemon's OskEvent D-Bus method, which exists so the step-mode
 /// path can be exercised and verified without a physical pad.
 fn handle_pad_osk_event(
@@ -831,7 +818,9 @@ fn handle_pad_osk_event(
     if event == "ui_action" {
         handle_x_action(shared, value);
         true
-    } else if event.starts_with("ui_osk_") {
+    } else if event.starts_with("ui_osk_")
+        || matches!(event, "ui_up" | "ui_down" | "ui_left" | "ui_right")
+    {
         handle_osk_event(shared, signal, event, value);
         true
     } else {

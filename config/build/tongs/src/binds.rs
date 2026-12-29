@@ -292,11 +292,18 @@ impl Target {
                 // LEFT STICK's alone (proportional stepping); the
                 // osk profile's D-pad binds plain keyboard arrows,
                 // which read back through the keyboard-target
-                // labels above (KeyUp -> "Up", and so on).
-                "ui_osk_up" => "Keyboard: step up".to_string(),
-                "ui_osk_down" => "Keyboard: step down".to_string(),
-                "ui_osk_left" => "Keyboard: step left".to_string(),
-                "ui_osk_right" => "Keyboard: step right".to_string(),
+                // labels above (KeyUp -> "Up", and so on). The
+                // step events use InputPlumber's BUILT-IN
+                // directional action names (ui_up & friends):
+                // they are the only names an axis source can
+                // deliver values under — a custom dbus name on
+                // an axis mapping is silently dropped inside
+                // InputPlumber 0.86.1 (root-caused Dec 29, 2026;
+                // see osk.rs stick_event).
+                "ui_up" => "Keyboard: step up".to_string(),
+                "ui_down" => "Keyboard: step down".to_string(),
+                "ui_left" => "Keyboard: step left".to_string(),
+                "ui_right" => "Keyboard: step right".to_string(),
                 "ui_osk_confirm" => "Keyboard: press key".to_string(),
                 "ui_osk_shift" => "Keyboard: Shift".to_string(),
                 "ui_osk_enter" => "Keyboard: Enter".to_string(),
@@ -305,13 +312,6 @@ impl Target {
                 "ui_osk_layer" => "Keyboard: switch layer".to_string(),
                 "ui_osk_caret_left" => "Keyboard: caret left".to_string(),
                 "ui_osk_caret_right" => "Keyboard: caret right".to_string(),
-                // Free pointer (focus flip, Dec 29, 2026): the
-                // osk profile's right stick, integrated by
-                // Tongs so RT can route by pointer position.
-                "ui_osk_ptr_up" => "Keyboard: pointer up".to_string(),
-                "ui_osk_ptr_down" => "Keyboard: pointer down".to_string(),
-                "ui_osk_ptr_left" => "Keyboard: pointer left".to_string(),
-                "ui_osk_ptr_right" => "Keyboard: pointer right".to_string(),
                 "ui_lock" => "Lock".to_string(),
                 "ui_screenshot" => "Screenshot".to_string(),
                 // L3 in the shell profile: Tongs splits the press
@@ -970,7 +970,7 @@ mod tests {
         // shipped niello-osk profile therefore binds the
         // D-pad to plain keyboard arrow keys (the text caret,
         // delivered to the app by InputPlumber) and the stick
-        // directions to the ui_osk_* step events. If a future
+        // directions to the built-in ui_* step events. If a future
         // edit re-points a D-pad entry at a step event, the
         // D-pad would silently become a step source again —
         // this test is the tripwire.
@@ -980,10 +980,10 @@ mod tests {
         assert_eq!(spec("dpad_down"), "keyboard:KeyDown");
         assert_eq!(spec("dpad_left"), "keyboard:KeyLeft");
         assert_eq!(spec("dpad_right"), "keyboard:KeyRight");
-        assert_eq!(spec("left_stick_up"), "dbus:ui_osk_up");
-        assert_eq!(spec("left_stick_down"), "dbus:ui_osk_down");
-        assert_eq!(spec("left_stick_left"), "dbus:ui_osk_left");
-        assert_eq!(spec("left_stick_right"), "dbus:ui_osk_right");
+        assert_eq!(spec("left_stick_up"), "dbus:ui_up");
+        assert_eq!(spec("left_stick_down"), "dbus:ui_down");
+        assert_eq!(spec("left_stick_left"), "dbus:ui_left");
+        assert_eq!(spec("left_stick_right"), "dbus:ui_right");
         // The D-pad's panel labels are the arrow names, via
         // the keyboard-target rendering.
         let label = |id: &str| binding_label(&binding_of(&doc, control(id).unwrap()));

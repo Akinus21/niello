@@ -109,53 +109,67 @@ mapping:
       - keyboard: KeyRight
 
   # Left stick is the OSK's only navigator (Gabriel, Dec 29,
-  # 2026). The four directions emit ui_osk_* events carrying
-  # the deflection along that direction; Tongs steps once on
+  # 2026). The four directions emit events carrying the
+  # deflection along that direction; Tongs steps once on
   # engage and repeats continuously while held at a rate
   # proportional to the push — about 380 ms per step at the
   # engage threshold down to about 70 ms at full deflection
-  # (osk.rs: STICK_ENGAGE / stick_interval). The deadzone
-  # here matches the model's engage threshold (0.35) so
-  # events stream from the moment stepping should start;
-  # the model adds its own release hysteresis (0.30) and
-  # dominant-direction rule (a harder push in a new direction
-  # takes over without returning to centre).
+  # (osk.rs: STICK_ENGAGE / stick_interval, with the model's
+  # own release hysteresis at 0.30 and a dominant-direction
+  # rule: a harder push in a new direction takes over without
+  # returning to centre).
+  #
+  # The target names are InputPlumber's BUILT-IN directional
+  # actions (ui_left / ui_right / ui_up / ui_down), and that
+  # is a hard constraint, not a style choice (root-caused
+  # Dec 29, 2026 against the pinned InputPlumber v0.86.1
+  # source): an axis translated to a dbus target carries its
+  # value as a Vector2, and the dbus target unpacks a
+  # Vector2 into a directional magnitude ONLY for those four
+  # built-in actions (src/input/event/dbus.rs,
+  # dbus_event_from_value). A custom name (ui_osk_* — what
+  # this profile used until Dec 29, 2026) yields no value
+  # and the event is silently dropped inside InputPlumber:
+  # no signal is emitted and nothing is logged, so the
+  # stick never reached Tongs on the physical path at all.
+  # Buttons and triggers are unaffected (their Bool/Float
+  # values pass under any name). No deadzone is set here:
+  # InputPlumber does not apply one on the axis->dbus path
+  # (its direction matching checks the component's sign
+  # only), so values stream from centre and the model's
+  # thresholds do the gating.
   - name: Stick Left
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: left
-          deadzone: 0.35
     target_events:
-      - dbus: ui_osk_left
+      - dbus: ui_left
   - name: Stick Right
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: right
-          deadzone: 0.35
     target_events:
-      - dbus: ui_osk_right
+      - dbus: ui_right
   - name: Stick Up
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: up
-          deadzone: 0.35
     target_events:
-      - dbus: ui_osk_up
+      - dbus: ui_up
   - name: Stick Down
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: down
-          deadzone: 0.35
     target_events:
-      - dbus: ui_osk_down
+      - dbus: ui_down
 
   # Triggers: LT = one-shot Shift, RT = press the highlighted
   # key.
@@ -191,52 +205,28 @@ mapping:
     target_events:
       - dbus: ui_osk_caret_right
 
-  # Right stick is the free pointer, but routed through
-  # Tongs (focus flip, Dec 29, 2026): the four directions emit
-  # ui_osk_ptr_* events carrying the deflection, and Tongs
-  # integrates them into pointer motion at 800 px/s with its
-  # virtual-pointer actuator. It used to be InputPlumber's
-  # relative mouse, but then Tongs could not know where the
-  # pointer was — and RT's routing (a click outside the OSK
-  # rectangle goes to the app, a click inside presses the
-  # highlighted key) depends on knowing. R3 scrolls up, as in
+  # Right stick stays the free pointer: InputPlumber's
+  # relative mouse, as it was before Dec 29, 2026. For a few
+  # hours that day it was routed through Tongs as
+  # ui_osk_ptr_* events (the focus flip: Tongs integrated the
+  # deflection so it knew where the pointer was and could
+  # route RT by position) — but custom dbus names on an axis
+  # source are silently dropped by InputPlumber 0.86.1 (see
+  # the left stick's note), the four built-in directional
+  # names are already the left stick's, and no other axis
+  # vocabulary reaches a daemon. So the pointer is a plain
+  # mouse again, Tongs cannot observe its position, and RT
+  # always presses the highlighted key. R3 scrolls up, as in
   # the shell profile. L3 is unmapped in this profile.
-  - name: Pointer Up
+  - name: Joystick Mouse
     source_event:
       gamepad:
         axis:
           name: RightStick
-          direction: up
-          deadzone: 0.15
     target_events:
-      - dbus: ui_osk_ptr_up
-  - name: Pointer Down
-    source_event:
-      gamepad:
-        axis:
-          name: RightStick
-          direction: down
-          deadzone: 0.15
-    target_events:
-      - dbus: ui_osk_ptr_down
-  - name: Pointer Left
-    source_event:
-      gamepad:
-        axis:
-          name: RightStick
-          direction: left
-          deadzone: 0.15
-    target_events:
-      - dbus: ui_osk_ptr_left
-  - name: Pointer Right
-    source_event:
-      gamepad:
-        axis:
-          name: RightStick
-          direction: right
-          deadzone: 0.15
-    target_events:
-      - dbus: ui_osk_ptr_right
+      - mouse:
+          motion:
+            speed_pps: 800
   - name: R3
     source_event:
       gamepad:

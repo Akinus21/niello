@@ -933,16 +933,18 @@ IRONEOF
         # Studio plus the obs-vkcapture plugin and its Vulkan layer,
         # so game capture works out of the box. OBS is a desktop
         # app: Tongs classifies it App and it shelves on Apps, not
-        # Games. The VulkanLayer ref is unbranched here; flatpak
-        # resolves the branch matching OBS's runtime, the same
-        # approach as the MangoHud extension above.
+        # Games. The VulkanLayer ref MUST carry its branch: six
+        # branches exist on Flathub and an unbranched install prompts
+        # interactively and aborts (verified live Dec 28, 2026).
+        # 26.08 matches OBS Studio's current runtime; bump it when
+        # OBS moves runtime branches.
         RECORDING_FLATPAKS=(
             "com.obsproject.Studio"
             "com.obsproject.Studio.Plugin.OBSVkCapture"
-            "org.freedesktop.Platform.VulkanLayer.OBSVkCapture"
+            "org.freedesktop.Platform.VulkanLayer.OBSVkCapture//26.08"
         )
         for fp in "${RECORDING_FLATPAKS[@]}"; do
-            if ! flatpak list --user 2>/dev/null | grep -q "$fp"; then
+            if ! flatpak list --user 2>/dev/null | grep -q "${fp%%//*}"; then
                 log "Handheld: installing recording $fp..."
                 bounded 1800 flatpak install --user -y flathub "$fp" 2>&1 \
                     && ok "Handheld: recording $fp installed" \

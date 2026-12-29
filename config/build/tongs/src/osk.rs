@@ -440,8 +440,19 @@ impl OskState {
     }
 
     /// One step in `dir`, if the cell actually moves. Returns
-    /// the hop effect for the new cell (edges clamp: a step that
-    /// would leave the grid does nothing, spec 6.7.5).
+    /// the hop effect for the new cell. Stepping wraps (Gabriel,
+    /// Dec 28, 2026, amending spec 6.7.5): left/right walk the
+    /// flattened row-major sequence of pressable keys, so
+    /// stepping right off a row's last key lands on the next
+    /// row's first key, the grid's last key wraps to its first,
+    /// and left mirrors it (text-flow wrap; wrap targets are
+    /// keys, not columns, so irregular rows with wide keys and
+    /// Pads need no special cases). Up/down move by row with
+    /// the row index modulo the row count, landing by the
+    /// nearest-centre rule as before, so the bottom row wraps
+    /// to the top and the top to the bottom. The two rules
+    /// never interact: left/right inputs follow the horizontal
+    /// rule, up/down inputs the vertical one.
     fn do_step(&mut self, dir: Dir) -> Vec<Effect> {
         let Some(grid) = self.layer.grid() else {
             return Vec::new();
@@ -450,33 +461,33 @@ impl OskState {
         let row = grid[row_i];
         let new_cell = match dir {
             Dir::Left | Dir::Right => {
-                let keys = pressable(row);
-                let Some(pos) = keys.iter().position(|&i| i == key_i) else {
+                let mut flat: Vec<(usize, usize)> = Vec::new();
+                for (r, grow) in grid.iter().enumerate() {
+                    for i in pressable(grow) {
+                        flat.push((r, i));
+                    }
+                }
+                let Some(pos) = flat.iter().position(|&c| c == self.cell) else {
                     return Vec::new();
                 };
                 let next = if dir == Dir::Left {
-                    pos.checked_sub(1)
+                    (pos + flat.len() - 1) % flat.len()
                 } else {
-                    (pos + 1 < keys.len()).then_some(pos + 1)
+                    (pos + 1) % flat.len()
                 };
-                match next {
-                    Some(p) => (row_i, keys[p]),
-                    None => return Vec::new(),
-                }
+                flat[next]
             }
             Dir::Up | Dir::Down => {
+                let nrows = grid.len();
                 let target = if dir == Dir::Up {
-                    row_i.checked_sub(1)
+                    (row_i + nrows - 1) % nrows
                 } else {
-                    (row_i + 1 < grid.len()).then_some(row_i + 1)
+                    (row_i + 1) % nrows
                 };
-                match target {
-                    Some(r) => (
-                        r,
-                        nearest_in_row(grid[r], centre_frac(row, key_i)),
-                    ),
-                    None => return Vec::new(),
-                }
+                (
+                    target,
+                    nearest_in_row(grid[target], centre_frac(row, key_i)),
+                )
             }
         };
         if new_cell == self.cell {
@@ -869,11 +880,12 @@ mod tests {
     }
 
     #[test]
-    fn steps_clamp_at_edges_and_skip_pads() {
+    fn steps_wrap_at_edges_and_skip_pads() {
         let mut st = shown_state();
         let t = Instant::now();
         // From Space step left repeatedly: , Ctrl Compose
-        // NextLayer, then clamped (no wrap, no movement).
+        // NextLayer, then the text-flow wrap lands on the
+        // previous row's last key (Backspace) and keeps going.
         let mut labels = Vec::new();
         for _ in 0..6 {
             st.direction_event(Dir::Left, 1.0, t);
@@ -882,8 +894,111 @@ mod tests {
         }
         assert_eq!(
             labels,
-            [",", "Ctrl", "Compose", "NextLayer", "NextLayer", "NextLayer"]
+            [",", "Ctrl", "Compose", "NextLayer", "Backspace", "-"]
         );
+    }
+
+    #[test]
+    fn wrap_right_at_row_end_lands_on_next_rows_first_key() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Tab is the first row's last pressable key; Right
+        // wraps to the second row's first key (Up).
+        st.cell = (0, 13);
+        assert_eq!(st.cell_label(), Some("Tab"));
+        st.direction_event(Dir::Right, 1.0, t);
+        assert_eq!(st.cell(), (1, 0));
+        assert_eq!(st.cell_label(), Some("Up"));
+        st.direction_event(Dir::Right, 0.0, t);
+        // Enter is the grid's last key; Right wraps to Esc,
+        // the grid's first key.
+        st.cell = (3, 6);
+        assert_eq!(st.cell_label(), Some("Enter"));
+        st.direction_event(Dir::Right, 1.0, t);
+        assert_eq!(st.cell(), (0, 0));
+        assert_eq!(st.cell_label(), Some("Esc"));
+    }
+
+    #[test]
+    fn wrap_left_at_row_start_lands_on_previous_rows_last_key() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Up is the second row's first pressable key; Left
+        // wraps to the first row's last key (Tab).
+        st.cell = (1, 0);
+        assert_eq!(st.cell_label(), Some("Up"));
+        st.direction_event(Dir::Left, 1.0, t);
+        assert_eq!(st.cell(), (0, 13));
+        assert_eq!(st.cell_label(), Some("Tab"));
+        st.direction_event(Dir::Left, 0.0, t);
+        // Esc is the grid's first key; Left wraps to Enter,
+        // the grid's last key.
+        st.cell = (0, 0);
+        assert_eq!(st.cell_label(), Some("Esc"));
+        st.direction_event(Dir::Left, 1.0, t);
+        assert_eq!(st.cell(), (3, 6));
+        assert_eq!(st.cell_label(), Some("Enter"));
+    }
+
+    #[test]
+    fn wrap_down_off_the_bottom_row_lands_on_the_top_row() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Space is in the bottom row; Down wraps to the top
+        // row by the nearest-centre rule: Space's fraction
+        // (26/48) lands on y (28/52).
+        assert_eq!(st.cell_label(), Some("Space"));
+        st.direction_event(Dir::Down, 1.0, t);
+        assert_eq!(st.cell(), (0, 7));
+        assert_eq!(st.cell_label(), Some("y"));
+        st.direction_event(Dir::Down, 0.0, t);
+        // Up from the top row wraps back to the bottom row:
+        // y's fraction (28/52) lands back on Space (26/48).
+        st.direction_event(Dir::Up, 1.0, t);
+        assert_eq!(st.cell(), (3, 4));
+        assert_eq!(st.cell_label(), Some("Space"));
+    }
+
+    #[test]
+    fn hold_to_repeat_flows_across_the_grid_seam() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Hold Right from the grid's last key: the rising edge
+        // wraps to Esc, and the repeater keeps flowing across
+        // the seam at the usual cadence — no stall at the seam
+        // and no double-step at a single instant.
+        st.cell = (3, 6);
+        assert_eq!(st.cell_label(), Some("Enter"));
+        st.direction_event(Dir::Right, 1.0, t);
+        assert_eq!(st.cell_label(), Some("Esc"));
+        assert!(st.tick(t + Duration::from_millis(399)).is_empty());
+        let fx = st.tick(t + REPEAT_DELAY);
+        assert_eq!(fx.len(), 1);
+        assert_eq!(st.cell_label(), Some("q"));
+        assert!(st.tick(t + REPEAT_DELAY).is_empty());
+        let fx = st.tick(t + REPEAT_DELAY + REPEAT_INTERVAL);
+        assert_eq!(fx.len(), 1);
+        assert_eq!(st.cell_label(), Some("w"));
+        st.direction_event(Dir::Right, 0.0, t);
+        assert!(st
+            .tick(t + REPEAT_DELAY + REPEAT_INTERVAL * 3)
+            .is_empty());
+    }
+
+    #[test]
+    fn hold_to_repeat_flows_across_a_row_seam() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Hold Right from Tab (first row's last key): the edge
+        // wraps to the second row's first key (Up) and the
+        // first repeat steps on to Down, same cadence.
+        st.cell = (0, 13);
+        st.direction_event(Dir::Right, 1.0, t);
+        assert_eq!(st.cell_label(), Some("Up"));
+        let fx = st.tick(t + REPEAT_DELAY);
+        assert_eq!(fx.len(), 1);
+        assert_eq!(st.cell_label(), Some("Down"));
+        st.direction_event(Dir::Right, 0.0, t);
     }
 
     #[test]

@@ -965,14 +965,33 @@ COPY config/gtk-4.0/settings.ini /etc/skel/.config/gtk-4.0/settings.ini
 # NVIDIA packaging lives in the NVIDIA block below so AMD handhelds
 # and other GAMING consumers do not inherit NVIDIA drivers.
 ARG GAMING=false
+# mesa-vdpau-drivers-freeworld is deliberately NOT in the list: the
+# name has no match in the Fedora 44 repos (RPMFusion dropped the
+# VDPAU freeworld build when Mesa dropped VDPAU), and its presence
+# was fatal — dnf5's --skip-broken does not cover unavailable
+# packages (that is --skip-unavailable), so the whole transaction
+# failed to resolve and the trailing || true (removed below) hid it.
+# CI run 52140917996 (Dec 27, 2026, the build of the shipped
+# 44.20261227.0 handheld image) shows this step installing NOTHING:
+# gamemode, steam-devices, mangohud, goverlay, vulkan-tools,
+# libva-utils and mesa-va-drivers were all silently absent from the
+# image while the block's sysctl/group/marker side effects still
+# ran. gamescope survived only because the HANDHELD block's
+# InputPlumber install pulls it as a dependency. The rpm -q gate
+# below fails the build if a core gaming package ever goes missing
+# again — the same prove-it pattern as the HANDHELD block's
+# test -x gates.
 RUN if [ "$GAMING" = "true" ]; then \
         echo "GAMING=true — installing gaming packages..."; \
         dnf install -y --skip-broken \
             gamemode gamescope mangohud goverlay \
             vulkan-tools vulkan-loader mesa-vulkan-drivers \
             mesa-dri-drivers libva libva-utils mesa-va-drivers \
-            steam-devices \
-            mesa-vdpau-drivers-freeworld || true; \
+            steam-devices; \
+        for pkg in gamemode steam-devices gamescope mangohud goverlay; do \
+            rpm -q "$pkg" > /dev/null || { echo "ERROR: $pkg missing after GAMING install" >&2; exit 1; }; \
+        done; \
+        test -x /usr/bin/gamemoderun || { echo "ERROR: gamemoderun missing after GAMING install" >&2; exit 1; }; \
         # wine and lutris removed — lutris ships its own Wine; install lutris as Flatpak instead
         printf '# Gaming tweaks\nvm.max_map_count=2147483642\nkernel.split_lock_mitigate=0\n' > /etc/sysctl.d/99-gaming.conf; \
         groupadd -f gamemode; \

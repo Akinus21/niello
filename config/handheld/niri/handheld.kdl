@@ -60,6 +60,9 @@ window-rule {
     // Content pack (audit rows 36/37): emulation + streaming clients
     // live on the Games shelf. ES-DE is seeded here ahead of its
     // install route (it is not on Flathub; see niello-init).
+    // RetroArch's window app-id is com.libretro.RetroArch, NOT its
+    // Flatpak id (verified live Dec 28, 2026 via niri msg windows).
+    match app-id="com.libretro.RetroArch"
     match app-id="org.libretro.RetroArch"
     match app-id="org.es_de.EmulationStation-DE"
     match app-id="com.moonlight_stream.Moonlight"

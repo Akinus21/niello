@@ -43,7 +43,7 @@
 # The six installed Steam titles — The Division 2 (2221490),
 # Path of Exile 2 (2694490), Borderlands 2 (49520),
 # HELLDIVERS 2 (553850), Five Nights at Freddy's (319510),
-# Casualties: Unknown Demo (4183110) — have no per-game
+# Casualties: Unknown Demo (4576510) — have no per-game
 # requirement I can state from a documented source with
 # confidence today. A wrong "fix" (a Proton pin or flag a
 # title does not need) is worse than none: it can break a

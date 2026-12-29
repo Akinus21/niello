@@ -627,6 +627,12 @@ COPY config/niello/niello-1password-setup /usr/local/bin/niello-1password-setup
 RUN chmod +x /usr/local/bin/niello-1password-setup
 
 # ── bootc Update Config ──────────────────────────────────────
+# Pad update surface (P1-6): narrow passwordless sudo for the
+# three bootc subcommands the handheld quick-settings panel
+# drives. bootc has no polkit action (it checks for root
+# directly), so polkit cannot authorize it; see the file header.
+COPY config/sudoers/niello-bootc /etc/sudoers.d/20-niello-bootc
+RUN chmod 0440 /etc/sudoers.d/20-niello-bootc
 COPY config/systemd/bootc-fetch-wrapper.sh /usr/local/bin/bootc-fetch-wrapper.sh
 COPY config/systemd/rpm-ostree-countme-wrapper.sh /usr/local/bin/rpm-ostree-countme-wrapper.sh
 RUN chmod +x /usr/local/bin/bootc-fetch-wrapper.sh /usr/local/bin/rpm-ostree-countme-wrapper.sh && \

@@ -1,0 +1,20 @@
+# Niello Handheld pad update surface (P1-6, image-pending Dec 28, 2026).
+#
+# Why sudoers and not polkit: bootc has no polkit action — it
+# checks for root directly (`bootc status` as a normal user
+# fails with "This command must be executed as the root user",
+# verified on the Ally Dec 28, 2026). A polkit rule therefore
+# cannot authorize it. The narrow unattended path is passwordless
+# sudo for exactly three bootc subcommands, for wheel users only:
+# stage an update, stage a rollback, read status. No wildcards:
+# sudoers matches the command line as written, and any other
+# bootc subcommand (switch, delete, ...) still needs full auth
+# (Duo). Reboot needs nothing here: logind's
+# org.freedesktop.login1.reboot already allows the active local
+# session (allow_active=yes, CanReboot=yes on device).
+#
+# Scope note: `bootc upgrade` with extra flags (e.g. --apply)
+# does NOT match the first line (sudoers requires the exact
+# argument list when arguments are specified), so the pad
+# surface's plain invocations are the only ones covered.
+%wheel ALL=(root) NOPASSWD: /usr/bin/bootc upgrade "", /usr/bin/bootc rollback "", /usr/bin/bootc status ""

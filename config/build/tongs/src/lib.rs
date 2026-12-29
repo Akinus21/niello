@@ -5,6 +5,7 @@ pub mod hardware;
 pub mod imbridge;
 pub mod inputplumber;
 pub mod launch;
+pub mod library;
 pub mod mode;
 pub mod niri;
 pub mod osk;

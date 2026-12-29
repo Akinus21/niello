@@ -98,6 +98,27 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BindsCmd,
     },
+    /// Steam library reader for the Recents panel (library
+    /// home Option C): installed games + non-Steam shortcuts,
+    /// most recently played first.
+    Library {
+        #[command(subcommand)]
+        cmd: LibraryCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum LibraryCmd {
+    /// Print the library as tab-separated rows for the
+    /// plugin's Recents panel: kind, id, name, last_played,
+    /// playtime_min, artwork ("-" when none), running, meta.
+    List,
+    /// Launch one entry by id ("steam:<appid>" or
+    /// "shortcut:<appid>"), detached.
+    Launch {
+        /// Entry id, as printed by `tongs library list`.
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -798,6 +819,53 @@ fn handle_l3_action(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, valu
     }
 }
 
+/// One ui_guide press or release (library home Option C,
+/// library-home-options.md Q3, Dec 28, 2026). InputPlumber has
+/// no long-press, so Tongs splits Guide by duration with the
+/// same XHold machinery as L3: a release under the threshold is
+/// the tap — the stock launcher toggle, Gabriel's Dec 24, 2026
+/// decision, unchanged — while holding past it opens the
+/// Recents panel (akinus/niello-handheld:recents) once and
+/// swallows the release. The quick settings panel carries the
+/// same Recents surface as a button, for discoverability.
+/// Shell mode only: in game mode the game profile maps Guide
+/// to the pad itself and ui_guide does not arrive.
+fn handle_guide_event(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, value: f64) {
+    if value >= 0.5 {
+        let armed = match shared.lock() {
+            Ok(mut sh) if sh.mode == Mode::Shell => {
+                sh.guide_hold.press(Instant::now());
+                true
+            }
+            _ => false,
+        };
+        if armed {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(X_HOLD_THRESHOLD);
+                let fired = match shared.lock() {
+                    Ok(mut sh) => {
+                        sh.mode == Mode::Shell && sh.guide_hold.poll(Instant::now())
+                    }
+                    Err(_) => false,
+                };
+                if fired {
+                    eprintln!("tongs: guide hold: opening recents panel");
+                    noctalia_panel_toggle("akinus/niello-handheld:recents");
+                }
+            });
+        }
+    } else {
+        let (release, in_shell) = match shared.lock() {
+            Ok(mut sh) => (sh.guide_hold.release(), sh.mode == Mode::Shell),
+            Err(_) => (None, false),
+        };
+        if in_shell && release == Some(XRelease::Tap) {
+            toggle_stock_launcher(shared, signal);
+        }
+    }
+}
+
 /// One ui_layer / ui_layer_next event (spec 8.8): ui_layer
 /// leaves the keys layers entirely (the keys profiles' L3),
 /// ui_layer_next advances one layer and wraps past the last
@@ -856,7 +924,6 @@ fn handle_layer_event(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UiAction {
-    OpenLauncher,
     OpenQuickSettings,
     ToggleOsk,
     Lock,
@@ -871,7 +938,9 @@ fn ui_event_action(event: &str, value: f64) -> Option<UiAction> {
         return None;
     }
     match event {
-        "ui_guide" => Some(UiAction::OpenLauncher),
+        // ui_guide is NOT here: Guide is split tap/hold by
+        // handle_guide_event (tap = the stock launcher this
+        // action used to fire on press, hold = Recents panel).
         "ui_quick" => Some(UiAction::OpenQuickSettings),
         "ui_osk" => Some(UiAction::ToggleOsk),
         // Bindable from the keybind surface (spec 8.7); not part
@@ -942,6 +1011,12 @@ async fn watch_inputplumber_ui_events(
                 handle_l3_action(&shared, &signal, value);
                 continue;
             }
+            // Guide likewise (tap = stock launcher, hold =
+            // Recents panel); see handle_guide_event.
+            if event == "ui_guide" {
+                handle_guide_event(&shared, &signal, value);
+                continue;
+            }
             // Keys-layer navigation (spec 8.8): ui_layer /
             // ui_layer_next, handled by the same function the
             // OskEvent verification hook routes to.
@@ -960,9 +1035,6 @@ async fn watch_inputplumber_ui_events(
                 continue;
             }
             match ui_event_action(&event, value) {
-                Some(UiAction::OpenLauncher) => {
-                    toggle_stock_launcher(&shared, &signal)
-                }
                 Some(UiAction::OpenQuickSettings) => {
                     noctalia_panel_toggle("akinus/niello-handheld:quick")
                 }
@@ -1067,6 +1139,12 @@ struct Shared {
     /// X: tap closes the focused window, hold enters the keys
     /// layer. Fed by ui_l3 presses/releases.
     l3_hold: XHold,
+    /// Guide hold detector (library home Option C, Dec 28,
+    /// 2026): tap toggles the stock launcher (Gabriel's Dec 24
+    /// decision, unchanged), hold opens the Recents panel.
+    /// Same XHold machinery as L3. Fed by ui_guide
+    /// presses/releases.
+    guide_hold: XHold,
     /// App id of the currently focused window, if any (the
     /// per-game panel's "current game" source).
     focused_app: Option<String>,
@@ -1994,9 +2072,10 @@ impl TongsService {
 
     /// Verification hook for OSK step mode (spec 6.7 amendment)
     /// and the keys layers (spec 8.8): feed one pad event
-    /// (ui_action, ui_osk_*, ui_l3, ui_layer, ui_layer_next)
-    /// into the same dispatch the InputPlumber watcher uses, so
-    /// those paths can be exercised without a physical pad.
+    /// (ui_action, ui_osk_*, ui_l3, ui_layer, ui_layer_next,
+    /// ui_guide) into the same dispatch the InputPlumber
+    /// watcher uses, so those paths can be exercised without
+    /// a physical pad.
     /// Remote input injection cannot prove physical pad
     /// behaviour; this only drives the daemon's own dispatch.
     fn osk_event(&self, event: String, value: f64) {
@@ -2005,6 +2084,10 @@ impl TongsService {
         }
         if event == "ui_l3" {
             handle_l3_action(&self.shared, &self.recon, value);
+            return;
+        }
+        if event == "ui_guide" {
+            handle_guide_event(&self.shared, &self.recon, value);
             return;
         }
         handle_layer_event(&self.shared, &self.recon, &event, value);
@@ -2220,6 +2303,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         layer: 0,
         game_dualsense: false,
         l3_hold: XHold::default(),
+        guide_hold: XHold::default(),
         focused_app: None,
         game_tdp: None,
     }));
@@ -2918,6 +3002,42 @@ async fn main() -> anyhow::Result<()> {
         Cmd::SetVrr { on } => run_set_vrr(parse_on_off(&on)?),
         Cmd::Hw { cmd } => run_hw(cmd),
         Cmd::Binds { cmd } => run_binds(cmd),
+        Cmd::Library { cmd } => run_library(cmd),
+    }
+}
+
+fn run_library(cmd: LibraryCmd) -> anyhow::Result<()> {
+    match cmd {
+        LibraryCmd::List => {
+            // Running = a window with the title's app id is
+            // open. Best-effort: without niri the list still
+            // renders, just with nothing marked running.
+            let mut app_ids = std::collections::HashSet::new();
+            if let Ok(niri) = NiriClient::from_env() {
+                if let Ok(reply) = niri_request_windows(&niri) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(reply.trim()) {
+                        if let Some(wins) = v
+                            .get("Ok")
+                            .and_then(|o| o.get("Windows"))
+                            .and_then(|w| w.as_array())
+                        {
+                            for w in wins {
+                                if let Some(a) = w.get("app_id").and_then(|a| a.as_str()) {
+                                    app_ids.insert(a.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let entries =
+                tongs::library::load_library(&tongs::library::steam_root(), &app_ids);
+            print!("{}", tongs::library::format_rows(&entries));
+            Ok(())
+        }
+        LibraryCmd::Launch { id } => {
+            tongs::library::launch(&tongs::library::steam_root(), &id)
+        }
     }
 }
 
@@ -3246,12 +3366,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ui_guide_opens_launcher_on_press_only() {
-        assert_eq!(
-            ui_event_action("ui_guide", 1.0),
-            Some(UiAction::OpenLauncher)
-        );
+    fn ui_guide_is_not_a_press_action() {
+        // Guide is split tap/hold by handle_guide_event (tap =
+        // stock launcher on release, hold = Recents panel), so
+        // the press-only mapping must not claim it.
+        assert_eq!(ui_event_action("ui_guide", 1.0), None);
         assert_eq!(ui_event_action("ui_guide", 0.0), None);
+    }
+
+    #[test]
+    fn guide_hold_split_tap_vs_hold() {
+        // The XHold split handle_guide_event relies on: a
+        // release before the threshold is a tap (launcher);
+        // polling past it fires the hold (Recents) exactly
+        // once and the release is swallowed.
+        let t0 = Instant::now();
+        let mut tap = XHold::default();
+        tap.press(t0);
+        assert!(!tap.poll(t0 + Duration::from_millis(100)));
+        assert_eq!(tap.release(), Some(XRelease::Tap));
+
+        let mut hold = XHold::default();
+        hold.press(t0);
+        assert!(hold.poll(t0 + X_HOLD_THRESHOLD));
+        assert!(!hold.poll(t0 + X_HOLD_THRESHOLD + Duration::from_millis(50)));
+        assert_eq!(hold.release(), Some(XRelease::Swallow));
     }
 
     #[test]

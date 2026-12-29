@@ -22,6 +22,8 @@ pub struct GamescopePreset {
     /// Scaler: "fsr", "integer", "linear", "nis".
     pub scaler: String,
     pub adaptive_sync: bool,
+    /// Pass --force-windows-fullscreen (force-gamescope preset).
+    pub force_fullscreen: bool,
 }
 
 impl Default for GamescopePreset {
@@ -35,6 +37,7 @@ impl Default for GamescopePreset {
             frame_cap: 0,
             scaler: "fsr".to_string(),
             adaptive_sync: true,
+            force_fullscreen: false,
         }
     }
 }
@@ -46,6 +49,30 @@ impl GamescopePreset {
         GamescopePreset {
             enabled: true,
             frame_cap: 40,
+            ..Default::default()
+        }
+    }
+
+    /// The quality preset: the wrapper's default gamescope
+    /// geometry (720p render, 1080p output, FSR upscale — the
+    /// preset `tongs launch --gamescope` has always used), no
+    /// frame cap of its own (a global FPS limit, when set,
+    /// supplies the cap).
+    pub fn quality() -> Self {
+        GamescopePreset {
+            enabled: true,
+            ..Default::default()
+        }
+    }
+
+    /// Force-gamescope: nested gamescope with the default
+    /// geometry plus --force-windows-fullscreen, for titles
+    /// that misbehave with niri's window management (spec
+    /// 10.3 item 3, the fixed-virtual-display case).
+    pub fn force_gamescope() -> Self {
+        GamescopePreset {
+            enabled: true,
+            force_fullscreen: true,
             ..Default::default()
         }
     }
@@ -81,12 +108,57 @@ impl GamescopePreset {
         if self.adaptive_sync {
             out.push("--adaptive-sync".to_string());
         }
+        if self.force_fullscreen {
+            out.push("--force-windows-fullscreen".to_string());
+        }
         out.push("--expose-wayland".to_string());
         out.push("--force-grab-cursor".to_string());
         out.push("--".to_string());
         out.extend(command.iter().cloned());
         out
     }
+}
+
+/// Resolve the preset for one launch (spec 10.3, audit
+/// row 6). Explicit CLI flags win over the per-game table;
+/// in the table, `launch_preset` wins over the legacy
+/// `gamescope` bool. A global FPS limit (audit row 10), when
+/// set, replaces the preset's own frame cap on wrapped
+/// launches — it is the user's current cap, the preset cap
+/// is a default.
+pub fn preset_for(
+    ov: Option<&crate::profile::AppOverride>,
+    battery_flag: bool,
+    gamescope_flag: bool,
+    global_fps_limit: u32,
+) -> GamescopePreset {
+    let mut p = if battery_flag {
+        GamescopePreset::battery()
+    } else if gamescope_flag {
+        GamescopePreset::quality()
+    } else {
+        match ov {
+            Some(o) => match o.launch_preset.as_deref() {
+                Some("battery") => GamescopePreset::battery(),
+                Some("quality") => GamescopePreset::quality(),
+                Some("force-gamescope") => GamescopePreset::force_gamescope(),
+                Some("none") => GamescopePreset::default(),
+                Some(_) => GamescopePreset::default(),
+                None => {
+                    if o.gamescope == Some(true) {
+                        GamescopePreset::force_gamescope()
+                    } else {
+                        GamescopePreset::default()
+                    }
+                }
+            },
+            None => GamescopePreset::default(),
+        }
+    };
+    if p.enabled && global_fps_limit > 0 {
+        p.frame_cap = global_fps_limit;
+    }
+    p
 }
 
 #[cfg(test)]
@@ -115,6 +187,34 @@ mod tests {
         assert!(out.windows(2).any(|w| w == ["-F", "fsr"]));
         let sep = out.iter().position(|a| a == "--").unwrap();
         assert_eq!(&out[sep + 1..], cmd().as_slice());
+    }
+
+    #[test]
+    fn preset_resolution_table_flags_and_global_cap() {
+        use crate::profile::AppOverride;
+        let mut ov = AppOverride::default();
+        ov.launch_preset = Some("battery".into());
+        let p = preset_for(Some(&ov), false, false, 0);
+        assert!(p.enabled && p.frame_cap == 40);
+        // Global FPS limit replaces the preset cap on wrapped launches.
+        let p = preset_for(Some(&ov), false, false, 60);
+        assert_eq!(p.frame_cap, 60);
+        // Explicit flag wins over the table.
+        let p = preset_for(Some(&ov), false, true, 0);
+        assert!(p.enabled && p.frame_cap == 0 && !p.force_fullscreen);
+        // Explicit none in the table beats a legacy gamescope=true.
+        ov.launch_preset = Some("none".into());
+        ov.gamescope = Some(true);
+        assert!(!preset_for(Some(&ov), false, false, 0).enabled);
+        // Legacy bool alone forces gamescope.
+        ov.launch_preset = None;
+        let p = preset_for(Some(&ov), false, false, 0);
+        assert!(p.enabled && p.force_fullscreen);
+        // force-gamescope preset carries the fullscreen flag.
+        ov.launch_preset = Some("force-gamescope".into());
+        ov.gamescope = None;
+        let out = preset_for(Some(&ov), false, false, 0).wrap(&cmd());
+        assert!(out.iter().any(|a| a == "--force-windows-fullscreen"));
     }
 
     #[test]

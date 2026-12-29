@@ -19,6 +19,23 @@ auto_show = true
 # The daemon applies both at start (the ASUS charge threshold
 # is not guaranteed to survive a reboot).
 
+# Per-game performance choices (spec 6.8, audit rows 5/6),
+# set from the plugin's per-game page or `tongs game set`:
+#   [apps."<app-id>"]
+#   tdp = "turbo"            # profile name, or a wattage number for custom
+#   launch_preset = "battery" # none | battery | quality | force-gamescope
+#   virtual_target = "dualsense"
+# The daemon applies a game's TDP on focus (PowerStation,
+# read-back verified) and restores the global watts snapshot
+# on focus-out; a global TDP change made while an override is
+# active wins and is not restored over.
+#
+# Global overlay / FPS limit (audit rows 9/10), set by
+# `tongs perf set` or the quick panel's Performance row:
+#   [perf]
+#   overlay = "fps"          # off | fps | full (MangoHud level)
+#   fps_limit = 40           # 0 = off; MangoHud + gamescope wrapper
+
 [apps."com.valvesoftware.Steam"]
 virtual_target = "xbox"
 

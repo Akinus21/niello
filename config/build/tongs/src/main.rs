@@ -20,7 +20,6 @@ use tongs::hardware::{
     detect_current, FanCurve, HardwareBackend, PowerStationBackend, TdpProfile,
 };
 use tongs::inputplumber::{InputPlumber, InterceptMode, ReconcileOutcome};
-use tongs::launch::GamescopePreset;
 use tongs::mode::{Action, Event, Mode, StateMachine};
 use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace};
 use tongs::osk::{Dir, Effect, OskState, Shot};
@@ -52,9 +51,23 @@ enum Cmd {
         /// Force gamescope with the default quality preset.
         #[arg(long)]
         gamescope: bool,
+        /// App id whose per-game override (launch preset, spec
+        /// 6.8) applies to this launch. Explicit flags win.
+        #[arg(long)]
+        app: Option<String>,
         /// The command to run, after --.
         #[arg(last = true, required = true)]
         command: Vec<String>,
+    },
+    /// Per-game performance overrides (spec 6.8, audit rows 5/6).
+    Game {
+        #[command(subcommand)]
+        cmd: GameCmd,
+    },
+    /// Global performance overlay + FPS limit (audit rows 9/10).
+    Perf {
+        #[command(subcommand)]
+        cmd: PerfCmd,
     },
     /// PIN management for the lock screen (spec 12).
     Pin {
@@ -113,6 +126,48 @@ enum BindsCmd {
     /// Press-to-capture: arm capture on the running daemon and
     /// print the id of the control pressed (spec 8.7).
     Capture,
+}
+
+#[derive(Subcommand)]
+enum GameCmd {
+    /// List games with per-game performance overrides
+    /// (tab-separated rows for the plugin's per-game panel):
+    /// app_id, tdp, launch_preset, virtual_target.
+    List,
+    /// Print one game's override (key=value lines).
+    Get { app_id: String },
+    /// Set per-game choices for one app id. Each flag left
+    /// unset leaves that choice alone; pass "global"/"none"
+    /// (tdp / virtual-target) or "clear" to remove a choice.
+    Set {
+        app_id: String,
+        /// TDP: a profile name (silent, performance, turbo,
+        /// turbo-ac), a wattage for custom, or "global" to clear.
+        #[arg(long)]
+        tdp: Option<String>,
+        /// Launch preset: none, battery, quality, force-gamescope.
+        #[arg(long)]
+        preset: Option<String>,
+        /// Virtual gamepad target: xbox, dualsense, or "none" to clear.
+        #[arg(long)]
+        virtual_target: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PerfCmd {
+    /// Print the global overlay level and FPS limit (key=value).
+    Get,
+    /// Set the global overlay level and/or FPS limit, and
+    /// rewrite the MangoHud configs (host + Flatpak sandboxes).
+    Set {
+        /// Overlay level: off, fps, full.
+        #[arg(long)]
+        overlay: Option<String>,
+        /// FPS limit in Hz: 0 (off), 30, 40, 60, 120.
+        #[arg(long)]
+        fps_limit: Option<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -994,6 +1049,15 @@ struct Shared {
     /// X: tap closes the focused window, hold enters the keys
     /// layer. Fed by ui_l3 presses/releases.
     l3_hold: XHold,
+    /// App id of the currently focused window, if any (the
+    /// per-game panel's "current game" source).
+    focused_app: Option<String>,
+    /// Per-game TDP override currently applied by the daemon
+    /// (spec 6.8, audit row 5): the game, the watts applied,
+    /// and the global watts to restore on focus-out. Restore
+    /// semantics are defined at plan_tdp_transition in
+    /// profile.rs.
+    game_tdp: Option<tongs::profile::ActiveGameTdp>,
 }
 
 struct DaemonCore {
@@ -1004,7 +1068,93 @@ struct DaemonCore {
     workspaces: HashMap<u64, NiriWorkspace>,
     history: FocusHistory,
     overrides: OverrideTable,
+    /// mtime of the user override file when `overrides` was
+    /// loaded; the per-game panel writes the file through the
+    /// CLI while the daemon runs, so focus changes re-load
+    /// when the mtime moves.
+    overrides_mtime: Option<SystemTime>,
     shared: Arc<Mutex<Shared>>,
+}
+
+impl DaemonCore {
+    /// Reload the override table when the user file changed
+    /// since the load (per-game panel / CLI writes).
+    fn maybe_reload_overrides(&mut self) {
+        let mtime = std::fs::metadata(user_overrides_path())
+            .and_then(|m| m.modified())
+            .ok();
+        if mtime != self.overrides_mtime {
+            self.overrides = load_overrides();
+            self.overrides_mtime = mtime;
+        }
+    }
+
+    /// Apply the per-game TDP plan for a focus change (audit
+    /// row 5). `want` is the focused game's (app_id, resolved
+    /// watts), already resolved against the device profile
+    /// and AC state; None means the newly focused surface has
+    /// no TDP override. All writes go through the PowerStation
+    /// backend, whose set path verifies by read-back.
+    fn apply_tdp_focus(&mut self, want: Option<(&str, u32)>) {
+        let active = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|s| s.game_tdp.clone());
+        if let (Some(a), Some((app, _))) = (&active, want) {
+            if a.app_id == app {
+                return;
+            }
+        }
+        let mut backend = PowerStationBackend::new();
+        let current_w = backend.get_power_state().ok().and_then(|st| st.tdp_w);
+        let plan = tongs::profile::plan_tdp_transition(active.as_ref(), want, current_w);
+        if plan.restore.is_none() && plan.apply.is_none() {
+            if active.is_some() && want.is_none() {
+                // External global change during the override:
+                // it wins; just drop the daemon's record.
+                if let Ok(mut sh) = self.shared.lock() {
+                    sh.game_tdp = None;
+                }
+            }
+            return;
+        }
+        if let Some(w) = plan.restore {
+            match backend.set_tdp_w(w) {
+                Ok(()) => eprintln!("tongs: per-game TDP: restored global {w}W (read-back verified)"),
+                Err(e) => eprintln!("tongs: per-game TDP: restore to {w}W failed: {e}"),
+            }
+        }
+        match plan.apply {
+            Some((app_id, watts, restore_w)) => {
+                match backend.set_tdp_w(watts) {
+                    Ok(()) => {
+                        eprintln!(
+                            "tongs: per-game TDP: {app_id} -> {watts}W (read-back verified; restore target {restore_w}W)"
+                        );
+                        if let Ok(mut sh) = self.shared.lock() {
+                            sh.game_tdp = Some(tongs::profile::ActiveGameTdp {
+                                app_id,
+                                watts,
+                                restore_w,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("tongs: per-game TDP: apply {watts}W for {app_id} failed: {e}");
+                        if let Ok(mut sh) = self.shared.lock() {
+                            sh.game_tdp = None;
+                        }
+                    }
+                }
+            }
+            None => {
+                if let Ok(mut sh) = self.shared.lock() {
+                    sh.game_tdp = None;
+                }
+            }
+        }
+    }
 }
 
 impl DaemonCore {
@@ -1067,6 +1217,7 @@ impl DaemonCore {
 
     fn on_focus(&mut self, id: Option<u64>) {
         let now = Instant::now();
+        self.maybe_reload_overrides();
         match id {
             Some(wid) => {
                 self.history.record_focus(wid);
@@ -1103,6 +1254,43 @@ impl DaemonCore {
                             );
                         }
                     }
+                    // Focused app + per-game TDP (spec 6.8,
+                    // audit row 5): resolve the override's TDP
+                    // against the device profile and AC state;
+                    // an unavailable profile (turbo-ac on
+                    // battery) is skipped with a log, leaving
+                    // the global state in place.
+                    if let Ok(mut sh) = self.shared.lock() {
+                        sh.focused_app = Some(info.app_id.clone());
+                    }
+                    let want_tdp: Option<(String, u32)> = if class == Class::Game {
+                        self.overrides
+                            .lookup(&info.app_id)
+                            .and_then(|o| o.tdp.clone())
+                            .and_then(|setting| {
+                                let dev = detect_current();
+                                let mut backend = PowerStationBackend::new();
+                                let on_ac = backend
+                                    .get_power_state()
+                                    .map(|st| st.on_ac)
+                                    .unwrap_or(false);
+                                match resolve_tdp_watts(&setting.as_cli_name(), dev, on_ac) {
+                                    Ok(w) => Some((info.app_id.clone(), w)),
+                                    Err(e) => {
+                                        eprintln!(
+                                            "tongs: per-game TDP for {} skipped: {e}",
+                                            info.app_id
+                                        );
+                                        None
+                                    }
+                                }
+                            })
+                    } else {
+                        None
+                    };
+                    self.apply_tdp_focus(
+                        want_tdp.as_ref().map(|(a, w)| (a.as_str(), *w)),
+                    );
                     let ev = match class {
                         Class::Game => Event::FocusGame,
                         Class::App => Event::FocusShell,
@@ -1112,6 +1300,10 @@ impl DaemonCore {
                 }
             }
             None => {
+                if let Ok(mut sh) = self.shared.lock() {
+                    sh.focused_app = None;
+                }
+                self.apply_tdp_focus(None);
                 let acts = self.sm.handle(Event::FocusShell, now);
                 self.apply(acts);
             }
@@ -1739,6 +1931,29 @@ impl TongsService {
         }
     }
 
+    /// App id of the focused window ("" when none): the
+    /// per-game panel's current-game source.
+    fn focused_app(&self) -> String {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.focused_app.clone())
+            .unwrap_or_default()
+    }
+
+    /// Effective TDP source (audit row 5): "global", or
+    /// "per-game:<appid>" while the daemon holds a per-game
+    /// override for the focused game.
+    fn tdp_source(&self) -> String {
+        match self.shared.lock() {
+            Ok(s) => match &s.game_tdp {
+                Some(a) => format!("per-game:{}", a.app_id),
+                None => "global".to_string(),
+            },
+            Err(_) => "global".to_string(),
+        }
+    }
+
     fn set_tdp_profile(&self, name: String) -> zbus::fdo::Result<()> {
         set_tdp_by_name(&name).map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
         if let Ok(mut sh) = self.shared.lock() {
@@ -1842,10 +2057,15 @@ fn pin_attempt(pin: &str) -> String {
     }
 }
 
-fn set_tdp_by_name(name: &str) -> anyhow::Result<()> {
-    let dev = detect_current();
-    let mut backend = PowerStationBackend::new();
-    let st = backend.get_power_state()?;
+/// Resolve a TDP name (profile name or custom wattage) to
+/// watts for this device and power state. Shared by the
+/// global set path and the per-game override path so both
+/// clamp and gate identically.
+fn resolve_tdp_watts(
+    name: &str,
+    dev: &tongs::hardware::DeviceProfile,
+    on_ac: bool,
+) -> anyhow::Result<u32> {
     let profile = match name.to_lowercase().as_str() {
         "silent" => TdpProfile::Silent,
         "performance" => TdpProfile::Performance,
@@ -1858,10 +2078,18 @@ fn set_tdp_by_name(name: &str) -> anyhow::Result<()> {
             TdpProfile::Custom(w)
         }
     };
-    if !profile.available(st.on_ac) {
+    if !profile.available(on_ac) {
         anyhow::bail!("{name} is only available on AC power");
     }
-    backend.set_tdp_w(profile.watts(dev, st.on_ac))
+    Ok(profile.watts(dev, on_ac))
+}
+
+fn set_tdp_by_name(name: &str) -> anyhow::Result<()> {
+    let dev = detect_current();
+    let mut backend = PowerStationBackend::new();
+    let st = backend.get_power_state()?;
+    let watts = resolve_tdp_watts(name, dev, st.on_ac)?;
+    backend.set_tdp_w(watts)
 }
 
 // ── Watchdog (spec 7.4) ──────────────────────────────────────────
@@ -1974,6 +2202,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         layer: 0,
         game_dualsense: false,
         l3_hold: XHold::default(),
+        focused_app: None,
+        game_tdp: None,
     }));
     let core_shared = shared.clone();
     let recon_shared = shared.clone();
@@ -1990,6 +2220,9 @@ async fn run_daemon() -> anyhow::Result<()> {
             workspaces: HashMap::new(),
             history: FocusHistory::default(),
             overrides: load_overrides(),
+            overrides_mtime: std::fs::metadata(user_overrides_path())
+                .and_then(|m| m.modified())
+                .ok(),
             shared: core_shared,
         };
         core.run();
@@ -2077,17 +2310,16 @@ async fn run_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn run_launch(battery: bool, gamescope: bool, command: Vec<String>) -> anyhow::Result<()> {
-    let preset = if battery {
-        GamescopePreset::battery()
-    } else if gamescope {
-        GamescopePreset {
-            enabled: true,
-            ..Default::default()
-        }
-    } else {
-        GamescopePreset::default()
-    };
+fn run_launch(
+    battery: bool,
+    gamescope: bool,
+    app: Option<String>,
+    command: Vec<String>,
+) -> anyhow::Result<()> {
+    let table = load_overrides();
+    let ov = app.as_deref().and_then(|a| table.lookup(a));
+    let fps_limit = table.perf().fps_limit.unwrap_or(0);
+    let preset = tongs::launch::preset_for(ov, battery, gamescope, fps_limit);
     let wrapped = preset.wrap(&command);
     let status = std::process::Command::new(&wrapped[0])
         .args(&wrapped[1..])
@@ -2445,6 +2677,166 @@ fn persist_hardware_pref(key: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Persist one per-app override key into the user's
+/// tongs.toml (None clears it), preserving the rest of the
+/// file. The running daemon picks the change up on the next
+/// focus change (mtime reload in DaemonCore).
+fn persist_app_pref(app_id: &str, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+    let path = user_overrides_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let new = tongs::profile::set_app_value(&text, app_id, key, value);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, new)?;
+    Ok(())
+}
+
+/// Persist one [perf] key into the user's tongs.toml.
+fn persist_perf_pref(key: &str, value: &str) -> anyhow::Result<()> {
+    let path = user_overrides_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let new = tongs::profile::set_section_value(&text, "[perf]", key, Some(value));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, new)?;
+    Ok(())
+}
+
+fn game_row(app_id: &str, ov: &tongs::profile::AppOverride) -> String {
+    // "-" marks an unset field: the panel splits rows on tabs
+    // and empty fields would shift the columns.
+    let dash = |s: String| if s.is_empty() { "-".to_string() } else { s };
+    format!(
+        "{}\t{}\t{}\t{}",
+        app_id,
+        dash(ov.tdp.as_ref().map(|t| t.display()).unwrap_or_default()),
+        dash(ov.launch_preset.clone().unwrap_or_default()),
+        dash(ov.virtual_target.clone().unwrap_or_default()),
+    )
+}
+
+fn run_game(cmd: GameCmd) -> anyhow::Result<()> {
+    match cmd {
+        GameCmd::List => {
+            let table = load_overrides();
+            for (app_id, ov) in table.iter() {
+                if ov.has_perf_choice() {
+                    println!("{}", game_row(app_id, ov));
+                }
+            }
+            Ok(())
+        }
+        GameCmd::Get { app_id } => {
+            let table = load_overrides();
+            match table.lookup(&app_id) {
+                Some(ov) => {
+                    println!("app_id={app_id}");
+                    println!("tdp={}", ov.tdp.as_ref().map(|t| t.display()).unwrap_or_default());
+                    println!("launch_preset={}", ov.launch_preset.clone().unwrap_or_default());
+                    println!("virtual_target={}", ov.virtual_target.clone().unwrap_or_default());
+                    println!("gamescope={}", ov.gamescope.map(|b| b.to_string()).unwrap_or_default());
+                }
+                None => println!("app_id={app_id}\ntdp=\nlaunch_preset=\nvirtual_target=\ngamescope="),
+            }
+            Ok(())
+        }
+        GameCmd::Set {
+            app_id,
+            tdp,
+            preset,
+            virtual_target,
+        } => {
+            if let Some(t) = &tdp {
+                if t.eq_ignore_ascii_case("global") || t.eq_ignore_ascii_case("clear") {
+                    persist_app_pref(&app_id, "tdp", None)?;
+                    println!("{app_id}: tdp cleared (global)");
+                } else {
+                    let setting = tongs::profile::TdpSetting::parse_cli(t);
+                    // Validate against the device now so a typo
+                    // fails at set time, not silently at focus.
+                    let dev = detect_current();
+                    let mut backend = PowerStationBackend::new();
+                    let on_ac = backend.get_power_state().map(|st| st.on_ac).unwrap_or(false);
+                    resolve_tdp_watts(&setting.as_cli_name(), dev, on_ac).or_else(|e| {
+                        // turbo-ac off AC is a valid stored
+                        // choice (it applies when docked); only
+                        // unknown names are hard errors.
+                        if t.to_lowercase().starts_with("turbo-ac") || t.to_lowercase().starts_with("turbo_ac") {
+                            Ok(0)
+                        } else {
+                            Err(e)
+                        }
+                    })?;
+                    persist_app_pref(&app_id, "tdp", Some(&setting.to_toml_scalar()))?;
+                    println!("{app_id}: tdp = {}", setting.display());
+                }
+            }
+            if let Some(p) = &preset {
+                let p = p.to_lowercase();
+                if !tongs::profile::LAUNCH_PRESETS.contains(&p.as_str()) {
+                    anyhow::bail!(
+                        "unknown launch preset {p:?}; choose one of: {}",
+                        tongs::profile::LAUNCH_PRESETS.join(", ")
+                    );
+                }
+                persist_app_pref(&app_id, "launch_preset", Some(&format!("\"{p}\"")))?;
+                println!("{app_id}: launch_preset = {p}");
+            }
+            if let Some(v) = &virtual_target {
+                let v = v.to_lowercase();
+                if v == "none" || v == "clear" {
+                    persist_app_pref(&app_id, "virtual_target", None)?;
+                    println!("{app_id}: virtual_target cleared (xbox default)");
+                } else if v == "xbox" || v == "dualsense" {
+                    persist_app_pref(&app_id, "virtual_target", Some(&format!("\"{v}\"")))?;
+                    println!("{app_id}: virtual_target = {v}");
+                } else {
+                    anyhow::bail!("unknown virtual target {v:?}; choose xbox, dualsense, or none");
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_perf(cmd: PerfCmd) -> anyhow::Result<()> {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    match cmd {
+        PerfCmd::Get => {
+            let perf = load_overrides().perf();
+            println!("overlay={}", perf.overlay.map(|o| o.name()).unwrap_or("off"));
+            println!("fps_limit={}", perf.fps_limit.unwrap_or(0));
+            Ok(())
+        }
+        PerfCmd::Set { overlay, fps_limit } => {
+            if let Some(o) = &overlay {
+                let level = tongs::profile::OverlayLevel::parse(o)
+                    .ok_or_else(|| anyhow::anyhow!("unknown overlay level {o:?}; choose off, fps, full"))?;
+                persist_perf_pref("overlay", &format!("\"{}\"", level.name()))?;
+                println!("overlay = {}", level.name());
+            }
+            if let Some(f) = fps_limit {
+                if ![0, 30, 40, 60, 120].contains(&f) {
+                    anyhow::bail!("fps limit must be one of 0 (off), 30, 40, 60, 120");
+                }
+                persist_perf_pref("fps_limit", &f.to_string())?;
+                println!("fps_limit = {f}");
+            }
+            // Rewrite every MangoHud config the settings
+            // reach (host + Flatpak sandboxes) so the change
+            // is live for the next title launch.
+            let perf = load_overrides().perf();
+            let written = tongs::perf::write_mangohud_configs(&home, &perf)?;
+            for p in &written {
+                println!("mangohud_config={}", p.display());
+            }
+            Ok(())
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -2454,8 +2846,11 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Launch {
             battery,
             gamescope,
+            app,
             command,
-        } => run_launch(battery, gamescope, command),
+        } => run_launch(battery, gamescope, app, command),
+        Cmd::Game { cmd } => run_game(cmd),
+        Cmd::Perf { cmd } => run_perf(cmd),
         Cmd::Pin { cmd } => run_pin(cmd),
         Cmd::State => run_state(),
         Cmd::Windows => run_windows(),
@@ -2527,6 +2922,16 @@ fn run_state() -> anyhow::Result<()> {
     };
     println!("tdp_profile={tdp_profile}");
     println!("tdp_w={}", st.tdp_w.map(|w| w.to_string()).unwrap_or_else(|| "-1".into()));
+    // Effective TDP source (audit row 5): "global", or
+    // "per-game:<appid>" while a per-game override is held.
+    // Empty when the daemon is not answering (consumers keep
+    // their last value, like the layer fields above).
+    println!("tdp_source={}", get("TdpSource").unwrap_or_default());
+    println!("focused_app={}", get("FocusedApp").unwrap_or_default());
+    // Global overlay / FPS limit ([perf] in tongs.toml).
+    let perf = load_overrides().perf();
+    println!("overlay={}", perf.overlay.map(|o| o.name()).unwrap_or("off"));
+    println!("fps_limit={}", perf.fps_limit.unwrap_or(0));
     // Refresh rates the internal panel offers at its current
     // resolution, so the quick panel renders only real modes.
     // Empty when niri is unreachable; the panel falls back.

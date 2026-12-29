@@ -1,16 +1,21 @@
 //! OSK step mode (spec 6.7 amendment, Dec 24, 2026; built
 //! Dec 28, 2026): Steam-style letter navigation for wvkbd.
 //!
-//! While the OSK is up, the left stick and D-pad step a highlight
-//! one key at a time across wvkbd's grid; the highlight is the
-//! pointer, resting on the current key, and RT clicks it. This
-//! module is the pure model: the two landscape grids (6.7.2),
-//! stepping (6.7.5), the layer model, and the repeat timers
-//! (X hold-to-repeat Backspace, direction and caret repeats).
-//! It returns Effects as data; the daemon executes them (pointer
-//! hops/clicks through the virtual-pointer actuator, key
-//! synthesis through wtype). All IO lives in main.rs and
-//! vpointer.rs, so the model is unit-testable without a session.
+//! While the OSK is up, the left stick steps a highlight one
+//! key at a time across wvkbd's grid, at a rate proportional
+//! to how hard the stick is pushed (Dec 29, 2026: Gabriel
+//! made the stick the only navigator — the D-pad sends plain
+//! arrow keys to the focused app from the niello-osk profile
+//! and never reaches this model). The highlight is the
+//! pointer, resting on the current key, and RT clicks it.
+//! This module is the pure model: the two landscape grids
+//! (6.7.2), stepping (6.7.5), the layer model, and the repeat
+//! timers (X hold-to-repeat Backspace, caret repeats, the
+//! stick's proportional repeater). It returns Effects as
+//! data; the daemon executes them (pointer hops/clicks
+//! through the virtual-pointer actuator, key synthesis
+//! through wtype). All IO lives in main.rs and vpointer.rs,
+//! so the model is unit-testable without a session.
 //!
 //! Widths are stored in quarter units (1.0 = 4) so the 0.5 /
 //! 0.75 / 1.5 widths in the real layouts stay exact integers.
@@ -24,11 +29,43 @@ use std::time::{Duration, Instant};
 /// `[osk] height` in tongs.toml.
 pub const DEFAULT_OSK_HEIGHT: u32 = 132;
 
-/// Hold-to-repeat cadence (spec 6.7.5): a held direction (or X,
-/// or a caret bumper) first repeats after 400 ms, then every
-/// 150 ms until released.
+/// Hold-to-repeat cadence (spec 6.7.5): a held X (or a caret
+/// bumper) first repeats after 400 ms, then every 150 ms
+/// until released. (Direction stepping used this cadence too
+/// until Dec 29, 2026; the stick's proportional repeater
+/// below replaced it.)
 pub const REPEAT_DELAY: Duration = Duration::from_millis(400);
 pub const REPEAT_INTERVAL: Duration = Duration::from_millis(150);
+
+/// Left-stick stepping (Gabriel, Dec 29, 2026): the stick is
+/// the OSK's only navigator. A direction engages at
+/// STICK_ENGAGE deflection and releases below STICK_RELEASE;
+/// the band between them is hysteresis, so a stick hovering
+/// at the boundary keeps stepping at the slowest rate rather
+/// than stuttering on and off. The engaging push steps
+/// immediately; while held, tick repeats at an interval that
+/// scales with deflection — STICK_INTERVAL_SLOW at the engage
+/// threshold (a gentle push steps deliberately) down to
+/// STICK_INTERVAL_FAST at full deflection. The niello-osk
+/// profile's stick deadzone matches STICK_ENGAGE, so events
+/// stream from the moment stepping should start.
+pub const STICK_ENGAGE: f64 = 0.35;
+pub const STICK_RELEASE: f64 = 0.30;
+pub const STICK_INTERVAL_SLOW: Duration = Duration::from_millis(380);
+pub const STICK_INTERVAL_FAST: Duration = Duration::from_millis(70);
+
+/// Repeat interval for a held stick direction at
+/// `deflection`: linear from STICK_INTERVAL_SLOW at
+/// STICK_ENGAGE to STICK_INTERVAL_FAST at 1.0. Deflections
+/// outside that range clamp to the ends (a direction in the
+/// release hysteresis band repeats at the slowest rate).
+pub fn stick_interval(deflection: f64) -> Duration {
+    let frac =
+        ((deflection - STICK_ENGAGE) / (1.0 - STICK_ENGAGE)).clamp(0.0, 1.0);
+    let slow = STICK_INTERVAL_SLOW.as_secs_f64();
+    let fast = STICK_INTERVAL_FAST.as_secs_f64();
+    Duration::from_secs_f64(slow + (fast - slow) * frac)
+}
 
 /// Free-pointer speed in logical px/s while the OSK is up: the
 /// right stick used to be InputPlumber's relative mouse at
@@ -332,14 +369,20 @@ pub struct OskState {
     ptr_axis: [f64; 4],
     /// When tick last ran, for the motion integration step.
     last_tick: Option<Instant>,
-    /// A direction currently held (for hold-to-repeat): the
-    /// direction, when it was pressed, when it last stepped.
-    held_dir: Option<(Dir, Instant, Instant)>,
-    /// Directions currently engaged (pressed and not yet
-    /// released), so analog re-triggers of the same direction do
-    /// not double-step: a step fires on the rising edge only
-    /// (spec 6.7.5 flick definition).
-    engaged: [bool; 4],
+    /// Left-stick deflection per direction (0.0..=1.0),
+    /// indexed by dir_idx: the latest value each ui_osk_*
+    /// direction event carried. The stick is the only step
+    /// source (Gabriel, Dec 29, 2026: the D-pad sends plain
+    /// arrow keys to the app from the profile and never
+    /// reaches the model, so there is no D-pad step path).
+    stick_axis: [f64; 4],
+    /// The stick direction currently being stepped, and when
+    /// its last step fired: engaged by stick_event (which
+    /// steps immediately), repeated by tick at the
+    /// deflection-proportional interval (stick_interval),
+    /// released when every direction falls out of the
+    /// hysteresis band.
+    stick_held: Option<(Dir, Instant)>,
     /// X (ui_action) press state, used in both modes: in shell
     /// mode a tap is a Backspace and a hold does nothing; while
     /// the OSK is shown, holding past REPEAT_DELAY starts the
@@ -482,8 +525,8 @@ impl OskState {
         self.output = output;
         self.ptr_axis = [0.0; 4];
         self.last_tick = None;
-        self.held_dir = None;
-        self.engaged = [false; 4];
+        self.stick_axis = [0.0; 4];
+        self.stick_held = None;
         self.held_caret = None;
         self.shot_latched = [false; 5];
         self.step_active = probe_ok && rect.is_some();
@@ -512,8 +555,8 @@ impl OskState {
         self.output = None;
         self.ptr_axis = [0.0; 4];
         self.last_tick = None;
-        self.held_dir = None;
-        self.engaged = [false; 4];
+        self.stick_axis = [0.0; 4];
+        self.stick_held = None;
         self.held_caret = None;
         self.shot_latched = [false; 5];
         self.x_repeating = false;
@@ -526,7 +569,7 @@ impl OskState {
     /// first value >= 0.5 of a press; further values while held
     /// (an analog trigger streams them continuously) return
     /// false until a release (< 0.3, the same hysteresis band
-    /// direction_event uses) re-arms the gate. Values inside
+    /// stick_event uses) re-arms the gate. Values inside
     /// the band change nothing.
     pub fn shot_edge(&mut self, shot: Shot, value: f64) -> bool {
         let idx = shot.idx();
@@ -606,45 +649,88 @@ impl OskState {
         }
     }
 
-    /// A direction event from the pad (D-pad press, or a stick
-    /// flick crossing the profile deadzone). `value` is the
-    /// InputPlumber event value: >= 0.5 is an engagement, < 0.3
-    /// a release (hysteresis, spec 6.7.5); between them nothing
-    /// changes. A step fires on the rising edge only; holding is
-    /// the repeater's job (tick).
-    pub fn direction_event(&mut self, dir: Dir, value: f64, now: Instant) -> Vec<Effect> {
-        let idx = dir_idx(dir);
-        if value >= 0.5 {
-            if self.engaged[idx] {
-                return Vec::new();
-            }
-            self.engaged[idx] = true;
-            if !self.step_active {
-                return Vec::new();
-            }
-            // A step is a claim on the keyboard: from the App
-            // sub-state it flips logical focus back and the
-            // step's hop snaps the pointer onto the grid
-            // (focus flip, Dec 29, 2026).
-            self.focus = OskFocus::Keyboard;
-            self.held_dir = Some((dir, now, now));
-            let fx = self.do_step(dir);
-            self.track(&fx);
-            fx
-        } else if value < 0.3 {
-            self.engaged[idx] = false;
-            if matches!(self.held_dir, Some((d, _, _)) if d == dir) {
-                self.held_dir = None;
-            }
-            Vec::new()
-        } else {
-            Vec::new()
+    /// A left-stick direction event (ui_osk_up/down/left/
+    /// right from the niello-osk profile): `value` is the
+    /// stick's deflection along that direction, streamed by
+    /// InputPlumber while the stick is off centre and falling
+    /// to ~0 as it returns. The model tracks all four
+    /// deflections and steps the DOMINANT direction — the one
+    /// pushed hardest:
+    ///
+    /// - From rest, the first direction to reach STICK_ENGAGE
+    ///   steps immediately and becomes the held direction.
+    /// - While held, tick repeats at stick_interval of the
+    ///   CURRENT deflection, so pushing harder mid-hold
+    ///   speeds the stepping up live, with no new "press"
+    ///   needed; streamed updates at a steady deflection
+    ///   never re-step on their own.
+    /// - A different direction pushed past the held one takes
+    ///   over at once: it steps immediately and becomes the
+    ///   held direction, so a direction change mid-hold needs
+    ///   no return to centre.
+    /// - The held direction releases when its deflection
+    ///   falls below STICK_RELEASE with no other direction at
+    ///   STICK_ENGAGE; inside the hysteresis band it keeps
+    ///   stepping at the slowest rate.
+    ///
+    /// The axis state is tracked even while step mode is off
+    /// (a release is never missed), but steps only land while
+    /// step mode is engaged. A step is a claim on the
+    /// keyboard: from the App sub-state it flips logical
+    /// focus back and the step's hop snaps the pointer onto
+    /// the grid (focus flip, Dec 29, 2026). The D-pad cannot
+    /// flip focus: its presses are plain arrow keys delivered
+    /// by the profile to the app and never reach the model.
+    pub fn stick_event(&mut self, dir: Dir, value: f64, now: Instant) -> Vec<Effect> {
+        self.stick_axis[dir_idx(dir)] = value.clamp(0.0, 1.0);
+        if !self.step_active {
+            return Vec::new();
         }
+        // The dominant direction: highest deflection. Ties
+        // resolve to the earliest direction in Dir order, but
+        // the takeover rule below requires strictly-greater,
+        // so a tie never steals the held direction.
+        let mut dom = Dir::Up;
+        for d in [Dir::Down, Dir::Left, Dir::Right] {
+            if self.stick_axis[dir_idx(d)] > self.stick_axis[dir_idx(dom)] {
+                dom = d;
+            }
+        }
+        let dom_defl = self.stick_axis[dir_idx(dom)];
+        match self.stick_held {
+            None => {
+                if dom_defl >= STICK_ENGAGE {
+                    return self.stick_step(dom, now);
+                }
+            }
+            Some((held, _)) => {
+                let held_defl = self.stick_axis[dir_idx(held)];
+                if dom != held && dom_defl >= STICK_ENGAGE && dom_defl > held_defl {
+                    return self.stick_step(dom, now);
+                }
+                if held_defl < STICK_RELEASE && dom_defl < STICK_ENGAGE {
+                    self.stick_held = None;
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Step once in `dir` as the stick's held direction,
+    /// (re)arming the proportional repeater from `now`.
+    /// Shared by the engage and takeover paths of
+    /// stick_event.
+    fn stick_step(&mut self, dir: Dir, now: Instant) -> Vec<Effect> {
+        self.stick_held = Some((dir, now));
+        self.focus = OskFocus::Keyboard;
+        let fx = self.do_step(dir);
+        self.track(&fx);
+        fx
     }
 
     /// Timer poll (the daemon calls this on a short cadence):
-    /// drives the direction repeater, the X Backspace repeater
-    /// and the caret repeater.
+    /// drives the stick's proportional repeater, the X
+    /// Backspace repeater and the caret repeater.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
         // Free-pointer integration (focus flip, Dec 29, 2026):
@@ -684,17 +770,17 @@ impl OskState {
             }
         }
         if self.step_active {
-            if let Some((dir, pressed_at, last)) = self.held_dir {
-                if now.duration_since(pressed_at) >= REPEAT_DELAY
-                    && now.duration_since(last) >= REPEAT_INTERVAL
-                {
-                    // A repeat is step input too: it holds the
-                    // Keyboard sub-state (see direction_event).
+            if let Some((dir, last)) = self.stick_held {
+                // The rate follows the CURRENT deflection, so
+                // pushing harder mid-hold speeds up with no
+                // new press event (Gabriel, Dec 29, 2026).
+                let interval = stick_interval(self.stick_axis[dir_idx(dir)]);
+                if now.duration_since(last) >= interval {
+                    // A repeat is step input too: it holds
+                    // the Keyboard sub-state (see stick_event).
                     self.focus = OskFocus::Keyboard;
                     out.extend(self.do_step(dir));
-                    if let Some((_, _, l)) = &mut self.held_dir {
-                        *l = now;
-                    }
+                    self.stick_held = Some((dir, now));
                 }
             }
             if let Some((left, pressed_at, last)) = self.held_caret {
@@ -859,7 +945,7 @@ impl OskState {
             let row = self.cell.0.min(grid.len() - 1);
             self.cell = (row, nearest_in_row(grid[row], frac));
         }
-        self.held_dir = None;
+        self.stick_held = None;
         self.held_caret = None;
     }
 
@@ -936,7 +1022,7 @@ impl OskState {
             let row = cur_row.min(dgrid.len() - 1);
             self.cell = (row, nearest_in_row(dgrid[row], cur_frac));
         }
-        self.held_dir = None;
+        self.stick_held = None;
         self.held_caret = None;
         if let Some((x, y)) = self.cell_centre() {
             out.push(Effect::MoveTo(x, y));
@@ -1082,13 +1168,16 @@ mod tests {
         // lands on b (nearest-centre rule), up again on h.
         let mut st = shown_state();
         let t = Instant::now();
-        st.direction_event(Dir::Up, 1.0, t);
+        st.stick_event(Dir::Up, 1.0, t);
         assert_eq!(st.cell_label(), Some("b"));
-        st.direction_event(Dir::Up, 0.0, t);
-        st.direction_event(Dir::Up, 1.0, t);
+        st.stick_event(Dir::Up, 0.0, t);
+        st.stick_event(Dir::Up, 1.0, t);
         assert_eq!(st.cell_label(), Some("h"));
-        st.direction_event(Dir::Down, 0.0, t);
-        st.direction_event(Dir::Down, 1.0, t);
+        // Back to centre, then down (a stick flick is a push
+        // and a return; the dominant-direction rule needs the
+        // release before the opposite direction can engage).
+        st.stick_event(Dir::Up, 0.0, t);
+        st.stick_event(Dir::Down, 1.0, t);
         assert_eq!(st.cell_label(), Some("b"));
     }
 
@@ -1101,8 +1190,8 @@ mod tests {
         // previous row's last key (Backspace) and keeps going.
         let mut labels = Vec::new();
         for _ in 0..6 {
-            st.direction_event(Dir::Left, 1.0, t);
-            st.direction_event(Dir::Left, 0.0, t);
+            st.stick_event(Dir::Left, 1.0, t);
+            st.stick_event(Dir::Left, 0.0, t);
             labels.push(st.cell_label().unwrap());
         }
         assert_eq!(
@@ -1119,15 +1208,15 @@ mod tests {
         // wraps to the second row's first key (Up).
         st.cell = (0, 13);
         assert_eq!(st.cell_label(), Some("Tab"));
-        st.direction_event(Dir::Right, 1.0, t);
+        st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.cell(), (1, 0));
         assert_eq!(st.cell_label(), Some("Up"));
-        st.direction_event(Dir::Right, 0.0, t);
+        st.stick_event(Dir::Right, 0.0, t);
         // Enter is the grid's last key; Right wraps to Esc,
         // the grid's first key.
         st.cell = (3, 6);
         assert_eq!(st.cell_label(), Some("Enter"));
-        st.direction_event(Dir::Right, 1.0, t);
+        st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.cell(), (0, 0));
         assert_eq!(st.cell_label(), Some("Esc"));
     }
@@ -1140,15 +1229,15 @@ mod tests {
         // wraps to the first row's last key (Tab).
         st.cell = (1, 0);
         assert_eq!(st.cell_label(), Some("Up"));
-        st.direction_event(Dir::Left, 1.0, t);
+        st.stick_event(Dir::Left, 1.0, t);
         assert_eq!(st.cell(), (0, 13));
         assert_eq!(st.cell_label(), Some("Tab"));
-        st.direction_event(Dir::Left, 0.0, t);
+        st.stick_event(Dir::Left, 0.0, t);
         // Esc is the grid's first key; Left wraps to Enter,
         // the grid's last key.
         st.cell = (0, 0);
         assert_eq!(st.cell_label(), Some("Esc"));
-        st.direction_event(Dir::Left, 1.0, t);
+        st.stick_event(Dir::Left, 1.0, t);
         assert_eq!(st.cell(), (3, 6));
         assert_eq!(st.cell_label(), Some("Enter"));
     }
@@ -1161,13 +1250,13 @@ mod tests {
         // row by the nearest-centre rule: Space's fraction
         // (26/48) lands on y (28/52).
         assert_eq!(st.cell_label(), Some("Space"));
-        st.direction_event(Dir::Down, 1.0, t);
+        st.stick_event(Dir::Down, 1.0, t);
         assert_eq!(st.cell(), (0, 7));
         assert_eq!(st.cell_label(), Some("y"));
-        st.direction_event(Dir::Down, 0.0, t);
+        st.stick_event(Dir::Down, 0.0, t);
         // Up from the top row wraps back to the bottom row:
         // y's fraction (28/52) lands back on Space (26/48).
-        st.direction_event(Dir::Up, 1.0, t);
+        st.stick_event(Dir::Up, 1.0, t);
         assert_eq!(st.cell(), (3, 4));
         assert_eq!(st.cell_label(), Some("Space"));
     }
@@ -1176,94 +1265,188 @@ mod tests {
     fn hold_to_repeat_flows_across_the_grid_seam() {
         let mut st = shown_state();
         let t = Instant::now();
-        // Hold Right from the grid's last key: the rising edge
-        // wraps to Esc, and the repeater keeps flowing across
-        // the seam at the usual cadence — no stall at the seam
-        // and no double-step at a single instant.
+        // Hold Right at full deflection from the grid's last
+        // key: the engaging push wraps to Esc, and the
+        // proportional repeater keeps flowing across the seam
+        // at the full-deflection interval (70 ms) — no stall
+        // at the seam and no double-step at a single instant.
         st.cell = (3, 6);
         assert_eq!(st.cell_label(), Some("Enter"));
-        st.direction_event(Dir::Right, 1.0, t);
+        st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.cell_label(), Some("Esc"));
-        assert!(st.tick(t + Duration::from_millis(399)).is_empty());
-        let fx = st.tick(t + REPEAT_DELAY);
+        assert!(st.tick(t + Duration::from_millis(69)).is_empty());
+        let fx = st.tick(t + STICK_INTERVAL_FAST);
         assert_eq!(fx.len(), 1);
         assert_eq!(st.cell_label(), Some("q"));
-        assert!(st.tick(t + REPEAT_DELAY).is_empty());
-        let fx = st.tick(t + REPEAT_DELAY + REPEAT_INTERVAL);
+        assert!(st.tick(t + STICK_INTERVAL_FAST).is_empty());
+        let fx = st.tick(t + STICK_INTERVAL_FAST * 2);
         assert_eq!(fx.len(), 1);
         assert_eq!(st.cell_label(), Some("w"));
-        st.direction_event(Dir::Right, 0.0, t);
-        assert!(st
-            .tick(t + REPEAT_DELAY + REPEAT_INTERVAL * 3)
-            .is_empty());
+        st.stick_event(Dir::Right, 0.0, t);
+        assert!(st.tick(t + Duration::from_secs(2)).is_empty());
     }
 
     #[test]
     fn hold_to_repeat_flows_across_a_row_seam() {
         let mut st = shown_state();
         let t = Instant::now();
-        // Hold Right from Tab (first row's last key): the edge
-        // wraps to the second row's first key (Up) and the
-        // first repeat steps on to Down, same cadence.
+        // Hold Right from Tab (first row's last key): the
+        // engaging push wraps to the second row's first key
+        // (Up) and the first repeat steps on to Down, same
+        // cadence.
         st.cell = (0, 13);
-        st.direction_event(Dir::Right, 1.0, t);
+        st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.cell_label(), Some("Up"));
-        let fx = st.tick(t + REPEAT_DELAY);
+        let fx = st.tick(t + STICK_INTERVAL_FAST);
         assert_eq!(fx.len(), 1);
         assert_eq!(st.cell_label(), Some("Down"));
-        st.direction_event(Dir::Right, 0.0, t);
+        st.stick_event(Dir::Right, 0.0, t);
     }
 
     #[test]
     fn horizontal_steps_go_key_by_key() {
         let mut st = shown_state();
         let t = Instant::now();
-        st.direction_event(Dir::Left, 1.0, t);
+        st.stick_event(Dir::Left, 1.0, t);
         assert_eq!(st.cell_label(), Some(","));
-        st.direction_event(Dir::Left, 0.0, t);
-        st.direction_event(Dir::Left, 1.0, t);
+        st.stick_event(Dir::Left, 0.0, t);
+        st.stick_event(Dir::Left, 1.0, t);
         assert_eq!(st.cell_label(), Some("Ctrl"));
-        st.direction_event(Dir::Left, 0.0, t);
-        st.direction_event(Dir::Right, 1.0, t);
+        st.stick_event(Dir::Left, 0.0, t);
+        st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.cell_label(), Some(","));
     }
 
     #[test]
-    fn rising_edge_only_and_hysteresis() {
+    fn stick_stream_does_not_restep_and_release_rearms() {
         let mut st = shown_state();
         let t = Instant::now();
-        // Analog drift updates while engaged do not re-step.
-        st.direction_event(Dir::Right, 1.0, t);
+        // Streamed updates at a steady (or drifting) deflection
+        // do not re-step: stepping is the engage edge plus the
+        // tick repeater, never the event stream itself.
+        st.stick_event(Dir::Right, 1.0, t);
         let cell = st.cell();
-        assert!(st.direction_event(Dir::Right, 0.7, t).is_empty());
-        assert!(st.direction_event(Dir::Right, 0.45, t).is_empty());
+        assert!(st.stick_event(Dir::Right, 0.7, t).is_empty());
+        assert!(st.stick_event(Dir::Right, 0.45, t).is_empty());
         assert_eq!(st.cell(), cell);
-        // Dropping below 0.3 re-arms; the next crossing steps.
-        st.direction_event(Dir::Right, 0.1, t);
-        st.direction_event(Dir::Right, 1.0, t);
+        // Dropping below the release threshold (0.30) ends the
+        // hold; pushing out again re-engages with a step.
+        st.stick_event(Dir::Right, 0.1, t);
+        st.stick_event(Dir::Right, 1.0, t);
         assert_ne!(st.cell(), cell);
     }
 
     #[test]
-    fn hold_to_repeat_steps_after_delay() {
+    fn stick_interval_curve() {
+        let close = |a: Duration, b: Duration| {
+            a.abs_diff(b) <= Duration::from_millis(1)
+        };
+        // The ends of the curve: slowest at the engage
+        // threshold, fastest at full deflection.
+        assert!(close(stick_interval(STICK_ENGAGE), STICK_INTERVAL_SLOW));
+        assert!(close(stick_interval(1.0), STICK_INTERVAL_FAST));
+        // The midpoint of the deflection range is the midpoint
+        // of the interval range (the curve is linear).
+        assert!(close(
+            stick_interval(0.675),
+            Duration::from_millis(225)
+        ));
+        // Monotonic: more push, shorter interval.
+        assert!(stick_interval(0.5) > stick_interval(0.75));
+        assert!(stick_interval(0.75) > stick_interval(1.0));
+        // Out-of-range deflections clamp to the ends (the
+        // hysteresis band repeats at the slowest rate).
+        assert!(close(stick_interval(0.32), STICK_INTERVAL_SLOW));
+        assert!(close(stick_interval(0.0), STICK_INTERVAL_SLOW));
+    }
+
+    /// Steps landed by holding `dir` at `defl` for `window`
+    /// of model time (10 ms ticks), counting the engaging
+    /// step and every repeat hop.
+    fn count_stick_steps(defl: f64, window: Duration) -> usize {
         let mut st = shown_state();
         let t = Instant::now();
-        st.direction_event(Dir::Left, 1.0, t);
+        let mut steps = st
+            .stick_event(Dir::Right, defl, t)
+            .iter()
+            .filter(|e| matches!(e, Effect::MoveTo(..)))
+            .count();
+        let mut now = t;
+        while now < t + window {
+            now += Duration::from_millis(10);
+            steps += st
+                .tick(now)
+                .iter()
+                .filter(|e| matches!(e, Effect::MoveTo(..)))
+                .count();
+        }
+        steps
+    }
+
+    #[test]
+    fn stick_repeat_rate_scales_with_deflection() {
+        // A 1.4 s hold at half deflection (interval ~308 ms):
+        // the engage step plus repeats at ~310/620/930/1240.
+        let slow = count_stick_steps(0.5, Duration::from_millis(1400));
+        assert_eq!(slow, 5, "gentle push steps deliberately");
+        // The same hold at full deflection (interval 70 ms):
+        // the engage step plus 20 repeats.
+        let fast = count_stick_steps(1.0, Duration::from_millis(1400));
+        assert_eq!(fast, 21, "full push steps fast");
+        assert!(fast > slow * 3);
+    }
+
+    #[test]
+    fn stick_no_step_below_the_engage_threshold() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // In the hysteresis band but never engaged: nothing,
+        // and no repeater is armed for tick to fire.
+        assert!(st.stick_event(Dir::Right, 0.32, t).is_empty());
+        assert!(st.stick_event(Dir::Right, 0.2, t).is_empty());
+        assert_eq!(st.cell_label(), Some("Space"));
+        assert!(st.tick(t + Duration::from_secs(2)).is_empty());
+        assert_eq!(st.cell_label(), Some("Space"));
+    }
+
+    #[test]
+    fn stick_direction_change_mid_hold_takes_over() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // A gentle push right engages and steps (Space -> .).
+        st.stick_event(Dir::Right, 0.6, t);
+        assert_eq!(st.cell_label(), Some("."));
+        // Pushing up HARDER, without returning to centre,
+        // takes over at once: an immediate step up (. -> - by
+        // the nearest-centre rule).
+        let fx = st.stick_event(Dir::Up, 1.0, t);
+        assert_eq!(fx.len(), 1);
+        assert_eq!(st.cell_label(), Some("-"));
+        // The old direction falling away changes nothing; the
+        // new one is the held direction now.
+        assert!(st.stick_event(Dir::Right, 0.0, t).is_empty());
+        assert_eq!(st.cell_label(), Some("-"));
+        // Releasing the held direction stops the repeater.
+        st.stick_event(Dir::Up, 0.0, t);
+        assert!(st.tick(t + Duration::from_secs(2)).is_empty());
+    }
+
+    #[test]
+    fn stick_hysteresis_band_keeps_stepping_at_the_slowest_rate() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        st.stick_event(Dir::Left, 1.0, t);
         assert_eq!(st.cell_label(), Some(","));
-        // Before the delay: nothing.
-        assert!(st.tick(t + Duration::from_millis(399)).is_empty());
-        // At the delay: one repeat.
-        let fx = st.tick(t + REPEAT_DELAY);
+        // Ease off into the band (0.30..0.35): still held,
+        // repeating at the slowest (engage-threshold) rate.
+        assert!(st.stick_event(Dir::Left, 0.32, t).is_empty());
+        assert!(st.tick(t + Duration::from_millis(379)).is_empty());
+        let fx = st.tick(t + STICK_INTERVAL_SLOW);
         assert_eq!(fx.len(), 1);
         assert_eq!(st.cell_label(), Some("Ctrl"));
-        // Interval gates the next one.
-        assert!(st.tick(t + REPEAT_DELAY + Duration::from_millis(100)).is_empty());
-        assert_eq!(st.tick(t + REPEAT_DELAY + REPEAT_INTERVAL).len(), 1);
-        // Release stops it.
-        st.direction_event(Dir::Left, 0.0, t);
-        assert!(st
-            .tick(t + REPEAT_DELAY + REPEAT_INTERVAL * 3)
-            .is_empty());
+        // Below the band the hold ends.
+        st.stick_event(Dir::Left, 0.29, t);
+        assert!(st.tick(t + Duration::from_secs(2)).is_empty());
     }
 
     #[test]
@@ -1292,8 +1475,8 @@ mod tests {
         // Walk to NextLayer: Space -> , -> Ctrl -> Compose ->
         // NextLayer.
         for _ in 0..4 {
-            st.direction_event(Dir::Left, 1.0, t);
-            st.direction_event(Dir::Left, 0.0, t);
+            st.stick_event(Dir::Left, 1.0, t);
+            st.stick_event(Dir::Left, 0.0, t);
         }
         assert_eq!(st.cell_label(), Some("NextLayer"));
         let fx = st.confirm();
@@ -1334,8 +1517,8 @@ mod tests {
         // And after stepping, the re-asserted hop is the NEW
         // cell's centre (b: offset 30/52 of the width, row 3).
         let t = Instant::now();
-        st.direction_event(Dir::Up, 1.0, t);
-        st.direction_event(Dir::Up, 0.0, t);
+        st.stick_event(Dir::Up, 1.0, t);
+        st.stick_event(Dir::Up, 0.0, t);
         assert_eq!(st.cell_label(), Some("b"));
         let fx = st.confirm();
         match fx[0] {
@@ -1364,8 +1547,8 @@ mod tests {
             _ => panic!("expected a hop, got {:?}", hop[0]),
         }
         let t = Instant::now();
-        st.direction_event(Dir::Up, 1.0, t);
-        st.direction_event(Dir::Up, 0.0, t);
+        st.stick_event(Dir::Up, 1.0, t);
+        st.stick_event(Dir::Up, 0.0, t);
         let hop = st.current_hop();
         assert_eq!(hop.len(), 1);
         match hop[0] {
@@ -1586,12 +1769,16 @@ mod tests {
         drive_pointer(&mut st, Dir::Up, t, 300);
         st.confirm_press();
         assert_eq!(st.focus(), OskFocus::App);
-        // One D-pad step: focus flips back and the pointer
+        // One stick step: focus flips back and the pointer
         // snaps onto the grid (the step's hop), landing on the
         // new cell (, — left of Space's row position is the
         // cell the step rule picks; assert it is A cell inside
-        // the OSK rows, not the app-area position).
-        let fx = st.direction_event(Dir::Right, 1.0, t);
+        // the OSK rows, not the app-area position). Since
+        // Dec 29, 2026 the stick is the only step source, so
+        // it is the only input that can make this flip: the
+        // D-pad's arrow keys are app input and never reach
+        // the model.
+        let fx = st.stick_event(Dir::Right, 1.0, t);
         assert_eq!(st.focus(), OskFocus::Keyboard);
         assert_eq!(fx.len(), 1);
         match fx[0] {
@@ -1601,7 +1788,7 @@ mod tests {
             }
             _ => panic!("expected the step hop, got {:?}", fx[0]),
         }
-        st.direction_event(Dir::Right, 0.0, t);
+        st.stick_event(Dir::Right, 0.0, t);
         // And RT types again: the keyboard confirm path
         // (re-assert + click).
         let fx = st.confirm_press();

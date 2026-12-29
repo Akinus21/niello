@@ -675,9 +675,12 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
 }
 
 /// One ui_osk_* event from the niello-osk profile (spec 6.7
-/// amendment): direction events carry presses and releases (the
-/// model steps on the rising edge and repeats via the tick);
-/// the single-shot button actions (confirm, shift, enter,
+/// amendment): the left stick's direction events carry the
+/// deflection along that direction (the model engages at
+/// 0.35, steps on engage, and repeats via the tick at a
+/// deflection-proportional rate; the D-pad is plain arrow
+/// keys in the profile and never reaches here); the
+/// single-shot button actions (confirm, shift, enter,
 /// space, layer) fire on the rising edge only, gated by the
 /// model's shot_edge — a press is a level, not an edge, and the
 /// analog triggers stream value updates while held, so firing
@@ -710,10 +713,10 @@ fn handle_osk_event(
         Ok(mut sh) => {
             let focus_before = sh.osk.focus();
             let fx = match event {
-                "ui_osk_up" => sh.osk.direction_event(Dir::Up, value, now),
-                "ui_osk_down" => sh.osk.direction_event(Dir::Down, value, now),
-                "ui_osk_left" => sh.osk.direction_event(Dir::Left, value, now),
-                "ui_osk_right" => sh.osk.direction_event(Dir::Right, value, now),
+                "ui_osk_up" => sh.osk.stick_event(Dir::Up, value, now),
+                "ui_osk_down" => sh.osk.stick_event(Dir::Down, value, now),
+                "ui_osk_left" => sh.osk.stick_event(Dir::Left, value, now),
+                "ui_osk_right" => sh.osk.stick_event(Dir::Right, value, now),
                 // The right stick is the free pointer (focus
                 // flip, Dec 29, 2026): the model integrates the
                 // deflection in its tick and tracks the exact
@@ -2458,8 +2461,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         }
     }
     // OSK repeat ticker (spec 6.7 amendment): drives the model's
-    // hold-to-repeat timers (direction stepping, X Backspace,
-    // caret bumpers) on a 20 ms cadence.
+    // hold-to-repeat timers (stick stepping at its proportional
+    // rate, X Backspace, caret bumpers) on a 20 ms cadence.
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(20));
         let (effects, extent) = match tick_shared.lock() {

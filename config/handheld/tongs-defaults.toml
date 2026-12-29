@@ -25,6 +25,14 @@ auto_show = true
 #   tdp = "turbo"            # profile name, or a wattage number for custom
 #   launch_preset = "battery" # none | battery | quality | force-gamescope
 #   virtual_target = "dualsense"
+#
+# Per-game fixes (audit row 4) live in the same table; the
+# catalogue of record and format doc is game-fixes.toml in
+# this directory:
+#   fix_note = "why this title needs a fix (documented source)"
+#   launch_options = "gamemoderun %command%"  # Steam syntax; applied by `tongs launch`
+#   env = "KEY=VALUE"        # applied by `tongs launch` as child environment
+# Set them with `tongs game set <id> --fix-note/--launch-options/--env`.
 # The daemon applies a game's TDP on focus (PowerStation,
 # read-back verified) and restores the global watts snapshot
 # on focus-out; a global TDP change made while an override is

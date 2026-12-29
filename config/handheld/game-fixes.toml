@@ -1,0 +1,53 @@
+# Per-game fixes catalogue — Niello Handheld (audit row 4, P2-15).
+#
+# FORMAT. One entry per title, keyed by the Tongs 6.8 app id.
+# For a Steam title that is the window app id Steam/Proton
+# presents, "steam_app_<appid>"; for a native/Flatpak title it
+# is that app's id (e.g. "com.valvesoftware.Steam" style ids in
+# tongs-defaults.toml). Fields:
+#
+#   [games."steam_app_<appid>"]
+#   name = "Human title (documentation only)"
+#   fix_note = "WHY: the documented requirement, with its source"
+#   launch_options = "gamemoderun %command%"   # Steam syntax, optional
+#   env = "KEY=VALUE KEY2=VALUE2"              # optional
+#   launch_preset = "quality"                  # optional: none|battery|quality|force-gamescope
+#   tdp = "performance"                        # optional: profile name or watts
+#
+# APPLICATION PATH. This file is the catalogue of record; an
+# entry takes effect when it is transcribed into the Tongs 6.8
+# override table — the shipped defaults in
+# config/handheld/tongs-defaults.toml ([apps."<id>"] sections,
+# for fixes that ship to every install) or the user's
+# ~/.config/niello/tongs.toml (Gabriel's own fixes, set with
+# `tongs game set <id> --fix-note/--launch-options/--env/
+# --preset/--tdp`). From the table:
+#   - `tongs launch --app <id> -- <cmd>` applies launch_options
+#     (Steam %command% syntax) around the command and env as
+#     the child's process environment, inside the launch_preset
+#     gamescope wrap when one is set.
+#   - The daemon applies tdp on game focus and restores the
+#     global snapshot on focus-out (P2-9 semantics).
+#   - For a title launched from inside Steam itself, Steam does
+#     not read this table: the same launch_options string goes
+#     into Steam's per-game Properties -> Launch Options field.
+#     fix_note records that the value belongs there too.
+#
+# ARTWORK is not part of a fix entry: BoilR + SteamGridDB cover
+# non-Steam artwork, and Steam's own librarycache covers Steam
+# titles (verified on device Dec 28, 2026: all 14 installed
+# appids have librarycache artwork; the ~28 BoilR shortcuts
+# carry grid artwork under userdata/<account>/config/grid).
+#
+# SEED STATE (Dec 28, 2026): ZERO entries, deliberately.
+# The six installed Steam titles — The Division 2 (2221490),
+# Path of Exile 2 (2694490), Borderlands 2 (49520),
+# HELLDIVERS 2 (553850), Five Nights at Freddy's (319510),
+# Casualties: Unknown Demo (4183110) — have no per-game
+# requirement I can state from a documented source with
+# confidence today. A wrong "fix" (a Proton pin or flag a
+# title does not need) is worse than none: it can break a
+# working title. Entries land here one at a time, each with
+# its source named in fix_note, as real requirements surface
+# in play. This file is the format + application path; the
+# data itself is an ongoing task per the audit.

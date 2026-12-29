@@ -1134,8 +1134,41 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         cp /usr/share/niello/handheld/70-niello-handheld.rules /etc/udev/rules.d/70-niello-handheld.rules; \
         cp /usr/share/niello/handheld.kdl /etc/skel/.config/niri/handheld.kdl; \
         cp /usr/share/niello/handheld-plugins.toml /etc/skel/.config/noctalia/plugins.toml; \
+        mkdir -p /etc/skel/.local/share/keyrings; \
+        printf '[keyring]\ndisplay-name=Default keyring\nctime=%s\nmtime=0\nlock-on-idle=false\nlock-after=false\n' "$(date +%s)" > /etc/skel/.local/share/keyrings/Default_keyring.keyring; \
+        printf 'Default_keyring\n' > /etc/skel/.local/share/keyrings/default; \
+        chmod 700 /etc/skel/.local/share/keyrings; \
+        chmod 600 /etc/skel/.local/share/keyrings/Default_keyring.keyring; \
+        chmod 644 /etc/skel/.local/share/keyrings/default; \
         touch /etc/niello-handheld; \
     fi
+# Keyring seed (handheld only, gap audit row 22): greetd autologin
+# never runs a PAM password conversation, so pam_gnome_keyring.so in
+# /etc/pam.d/greetd can neither create nor unlock a login keyring —
+# the first app to touch the Secret Service made gnome-keyring
+# D-Bus-activate gcr-prompter to demand a keyring password, stealing
+# focus on a pad-driven console at every login (a gcr-prompter was
+# still resident from the Dec 28 19:12 login when this was written).
+# The desktop variant answers autologin with niello-init's
+# once-per-session zenity unlock prompt; a console gets the standard
+# autologin-console answer instead: a default keyring with an EMPTY
+# password, which gnome-keyring stores unencrypted (the plaintext
+# keyfile seeded above — exactly the file the daemon itself writes
+# when the create dialog is accepted with blank password fields)
+# and therefore unlocks silently, no prompt, ever. Verified on the
+# Ally Dec 28, 2026 in a throwaway HOME: daemon started the
+# niello-keyring.service way (plain --start), secret-tool
+# store/lookup/clear round-trip all succeed, prompter never runs.
+# Tradeoff: secrets later stored in this keyring sit UNENCRYPTED in
+# ~/.local/share/keyrings on a single-user autologin handheld whose
+# security boundary is the Noctalia lock screen, not disk
+# encryption — anyone with the raw disk reads them, same as the
+# session itself. That is the accepted Steam-Deck-class console
+# tradeoff; the desktop image does NOT seed this (password logins
+# there keep the PAM-unlocked encrypted login keyring). Skel only:
+# an existing home's keyring is never touched — Gabriel's Ally
+# already has a password-protected Default keyring with a stored
+# item, which this cannot and must not migrate.
 # InputPlumber pin (spec 6.2): v0.69.0 is the first release fixing
 # CVE-2025-66005 and CVE-2025-14338 (SUSE audit of v0.67.0; the fix
 # commits are in the v0.69.0 changelog); 0.86.1 is the current

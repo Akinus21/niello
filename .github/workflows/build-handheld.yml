@@ -66,6 +66,12 @@ jobs:
           docker run --rm --entrypoint /bin/bash "$image" -c '
             set -e
             test -x /usr/bin/wvkbd-mobintl
+            rpm -q gamemode
+            rpm -q steam-devices
+            test -x /usr/bin/gamemoderun
+            test -f /etc/skel/.local/share/keyrings/Default_keyring.keyring
+            grep -q "display-name=Default keyring" /etc/skel/.local/share/keyrings/Default_keyring.keyring
+            grep -q "^Default_keyring$" /etc/skel/.local/share/keyrings/default
             test -x /usr/bin/inputplumber
             test -x /usr/bin/powerstation
             test -x /usr/bin/tongs

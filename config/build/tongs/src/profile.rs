@@ -32,6 +32,10 @@ pub struct AppOverride {
 #[serde(default)]
 pub struct OskSettings {
     pub height: Option<u32>,
+    /// Auto-show the OSK when a text field gains focus (the
+    /// input-method bridge). In tongs.toml as
+    /// `[osk] auto_show = false` to disable; default on.
+    pub auto_show: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -45,6 +49,7 @@ struct TableFile {
 pub struct OverrideTable {
     apps: BTreeMap<String, AppOverride>,
     osk_height: Option<u32>,
+    osk_auto_show: Option<bool>,
 }
 
 impl OverrideTable {
@@ -79,6 +84,9 @@ impl OverrideTable {
                 if parsed.osk.height.is_some() {
                     table.osk_height = parsed.osk.height;
                 }
+                if parsed.osk.auto_show.is_some() {
+                    table.osk_auto_show = parsed.osk.auto_show;
+                }
             }
         }
         Ok(table)
@@ -89,6 +97,7 @@ impl OverrideTable {
         Ok(OverrideTable {
             apps: parsed.apps,
             osk_height: parsed.osk.height,
+            osk_auto_show: parsed.osk.auto_show,
         })
     }
 
@@ -98,6 +107,12 @@ impl OverrideTable {
     pub fn osk_height(&self) -> u32 {
         self.osk_height
             .unwrap_or(crate::osk::DEFAULT_OSK_HEIGHT)
+    }
+
+    /// Whether the input-method bridge may auto-show the OSK on
+    /// text focus: the [osk] setting when configured, else on.
+    pub fn osk_auto_show(&self) -> bool {
+        self.osk_auto_show.unwrap_or(true)
     }
 }
 
@@ -150,6 +165,16 @@ pointer_sensitivity = 1.5
         assert_eq!(t.osk_height(), crate::osk::DEFAULT_OSK_HEIGHT);
         let t = OverrideTable::from_toml_str("[osk]\nheight = 150\n").unwrap();
         assert_eq!(t.osk_height(), 150);
+    }
+
+    #[test]
+    fn osk_auto_show_defaults_on_and_overrides() {
+        let t = OverrideTable::from_toml_str("").unwrap();
+        assert!(t.osk_auto_show());
+        let t = OverrideTable::from_toml_str("[osk]\nauto_show = false\n").unwrap();
+        assert!(!t.osk_auto_show());
+        let t = OverrideTable::from_toml_str("[osk]\nauto_show = true\n").unwrap();
+        assert!(t.osk_auto_show());
     }
 
     #[test]

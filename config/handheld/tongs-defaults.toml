@@ -3,8 +3,12 @@
 
 # OSK height in logical pixels (spec 6.7.3), shared by the
 # wvkbd unit's -L flag and Tongs' step-mode grid model.
+# auto_show: show the OSK automatically when a text field
+# gains focus (Tongs' input-method bridge); set false to keep
+# the OSK manual-only.
 [osk]
 height = 132
+auto_show = true
 
 [apps."com.valvesoftware.Steam"]
 virtual_target = "xbox"

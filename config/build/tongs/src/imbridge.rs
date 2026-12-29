@@ -1,0 +1,358 @@
+//! Input-method bridge: auto-show the OSK on text focus.
+//!
+//! The compositor (niri) advertises
+//! `zwp_input_method_manager_v2` and `zwp_text_input_manager_v3`
+//! (verified live on the Ally, Dec 28, 2026: registry globals 24
+//! and 23). wvkbd-mobintl 0.19.4 cannot consume that: it is a
+//! layer-shell + virtual-keyboard client whose only visibility
+//! interface is `--hidden` plus SIGUSR2/SIGUSR1 (see main.rs).
+//! So Tongs itself becomes the seat's input method: this module
+//! binds `zwp_input_method_manager_v2`, takes the
+//! `zwp_input_method_v2` object for the seat, and translates its
+//! activate/deactivate lifecycle into OSK show/hide requests.
+//!
+//! The bridge never commits text, never sets preedit and never
+//! grabs the keyboard: it is a pure observer of the activation
+//! state, so physical typing, wvkbd's virtual-keyboard input and
+//! apps that don't speak text-input-v3 are all unaffected.
+//!
+//! Protocol state is double-buffered: Activate/Deactivate only
+//! take effect at Done. The Wayland thread applies that rule and
+//! emits a single [`ImFocusEvent`] per net focus transition. The
+//! decision of what a transition *means* for the OSK lives in
+//! [`ImTracker`], a pure state machine the daemon glue drives:
+//!
+//! - a text focus in shell mode shows the OSK (auto-owned show);
+//! - losing text focus hides the OSK only when the bridge owns
+//!   the current show — a manual show (View, Guide pairing,
+//!   plugin) is never torn down by a blur, and a manual hide
+//!   while a field is still focused is never overridden (no new
+//!   Activate will arrive until focus actually changes);
+//! - in game mode a text focus is recorded but never shows the
+//!   OSK (fail-closed: if the mode later flips to shell with the
+//!   field still focused, the OSK stays down until the next real
+//!   focus transition rather than popping up on a guess).
+
+use std::sync::mpsc::Sender;
+
+/// A net text-focus transition, emitted by the Wayland thread
+/// after the protocol's Done has applied the pending state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImFocusEvent {
+    /// A text input became active (text field focused).
+    Activated,
+    /// The text input went away (blur, focus moved to non-text
+    /// UI, field destroyed).
+    Deactivated,
+}
+
+/// Pure ownership/decision state for auto-show. The daemon keeps
+/// one in `Shared`, feeds it focus events plus the current mode
+/// and OSK visibility, and performs the returned show/hide
+/// through the same `osk_set` funnel as every manual path.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImTracker {
+    /// A text input is currently active for the seat.
+    active: bool,
+    /// The OSK is up because the bridge showed it. Only an
+    /// auto-owned show is auto-hidden on blur.
+    auto_shown: bool,
+}
+
+impl ImTracker {
+    /// A net focus transition arrived. Returns `Some(show)` when
+    /// the daemon should drive the OSK, `None` to leave it alone.
+    pub fn on_focus(
+        &mut self,
+        focused: bool,
+        shell_mode: bool,
+        osk_shown: bool,
+    ) -> Option<bool> {
+        if focused {
+            self.active = true;
+            if shell_mode && !osk_shown {
+                self.auto_shown = true;
+                return Some(true);
+            }
+            // Already up (manual show owns it) or game mode
+            // (recorded, never shown): leave the OSK alone.
+            None
+        } else {
+            self.active = false;
+            if self.auto_shown {
+                self.auto_shown = false;
+                if osk_shown {
+                    return Some(false);
+                }
+            }
+            None
+        }
+    }
+
+    /// Record an OSK visibility transition that actually happened
+    /// (any path, via `osk_set`). Any transition the bridge did
+    /// not cause itself revokes auto ownership, as does any
+    /// hide: from then on, blur must not touch the OSK.
+    pub fn note_transition(&mut self, shown: bool, by_auto: bool) {
+        if !by_auto || !shown {
+            self.auto_shown = false;
+        }
+    }
+
+    /// A text input is active for the seat (applied state).
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    /// The current OSK show belongs to the bridge.
+    pub fn auto_shown(&self) -> bool {
+        self.auto_shown
+    }
+}
+
+// ── Wayland input-method thread ───────────────────────────────
+
+use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols_misc::zwp_input_method_v2::client::{
+    zwp_input_method_manager_v2::ZwpInputMethodManagerV2,
+    zwp_input_method_v2::{self, ZwpInputMethodV2},
+};
+
+struct ImState {
+    tx: Sender<ImFocusEvent>,
+    /// Last state applied at Done.
+    applied: bool,
+    /// State requested by Activate/Deactivate, applied at Done.
+    pending: Option<bool>,
+    /// The compositor replaced us with another input method
+    /// (the `unavailable` event): stop, don't fight for the seat.
+    unavailable: bool,
+}
+
+impl ImState {
+    fn done(&mut self) {
+        if let Some(p) = self.pending.take() {
+            if p != self.applied {
+                self.applied = p;
+                let ev = if p {
+                    ImFocusEvent::Activated
+                } else {
+                    ImFocusEvent::Deactivated
+                };
+                let _ = self.tx.send(ev);
+            }
+        }
+    }
+}
+
+impl Dispatch<ZwpInputMethodV2, ()> for ImState {
+    fn event(
+        state: &mut Self,
+        _: &ZwpInputMethodV2,
+        event: zwp_input_method_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_input_method_v2::Event;
+        match event {
+            Event::Activate => state.pending = Some(true),
+            Event::Deactivate => state.pending = Some(false),
+            Event::Done { .. } => state.done(),
+            Event::Unavailable => {
+                eprintln!(
+                    "tongs: imbridge: input method replaced by another \
+                     client; auto-show disabled for this daemon run"
+                );
+                state.unavailable = true;
+            }
+            // Surrounding text, content type and change cause are
+            // state we deliberately do not consume: the bridge
+            // shows for every text purpose (passwords included —
+            // they need the OSK most) and never composes text.
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_registry::WlRegistry,
+    wayland_client::globals::GlobalListContents> for ImState
+{
+    fn event(
+        _: &mut Self,
+        _: &wayland_client::protocol::wl_registry::WlRegistry,
+        _: wayland_client::protocol::wl_registry::Event,
+        _: &wayland_client::globals::GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(ImState: ignore WlSeat);
+wayland_client::delegate_noop!(ImState: ignore ZwpInputMethodManagerV2);
+
+enum SessionEnd {
+    /// Connection/protocol failure: reconnect after a pause.
+    Retry,
+    /// Replaced by another input method: stop for good.
+    Stop,
+}
+
+fn run_session(tx: &Sender<ImFocusEvent>) -> SessionEnd {
+    let conn = match Connection::connect_to_env() {
+        Ok(c) => c,
+        Err(_) => return SessionEnd::Retry,
+    };
+    let (globals, mut queue) =
+        match wayland_client::globals::registry_queue_init::<ImState>(&conn) {
+            Ok(g) => g,
+            Err(_) => return SessionEnd::Retry,
+        };
+    let qh = queue.handle();
+    let seat: WlSeat = match globals.bind(&qh, 1..=9, ()) {
+        Ok(s) => s,
+        Err(_) => return SessionEnd::Retry,
+    };
+    let manager: ZwpInputMethodManagerV2 = match globals.bind(&qh, 1..=1, ()) {
+        Ok(m) => m,
+        Err(_) => {
+            eprintln!(
+                "tongs: imbridge: compositor does not advertise \
+                 zwp_input_method_manager_v2; auto-show unavailable"
+            );
+            return SessionEnd::Stop;
+        }
+    };
+    let _im = manager.get_input_method(&seat, &qh, ());
+    let mut state = ImState {
+        tx: tx.clone(),
+        applied: false,
+        pending: None,
+        unavailable: false,
+    };
+    eprintln!("tongs: imbridge: input method bound; watching text focus");
+    loop {
+        if queue.blocking_dispatch(&mut state).is_err() {
+            return SessionEnd::Retry;
+        }
+        if state.unavailable {
+            return SessionEnd::Stop;
+        }
+    }
+}
+
+/// Spawn the input-method thread. It owns its own Wayland
+/// connection (independent of the virtual-pointer actuator's),
+/// reconnects after compositor restarts, and stops permanently
+/// if another input method takes the seat. Events arrive on
+/// `tx` as net, Done-applied focus transitions.
+pub fn spawn(tx: Sender<ImFocusEvent>) {
+    std::thread::Builder::new()
+        .name("tongs-imbridge".into())
+        .spawn(move || loop {
+            match run_session(&tx) {
+                SessionEnd::Retry => {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                SessionEnd::Stop => break,
+            }
+        })
+        .expect("spawn imbridge thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focus_in_shell_shows_and_blur_hides() {
+        let mut t = ImTracker::default();
+        assert_eq!(t.on_focus(true, true, false), Some(true));
+        assert!(t.active());
+        assert!(t.auto_shown());
+        t.note_transition(true, true);
+        assert_eq!(t.on_focus(false, true, true), Some(false));
+        assert!(!t.auto_shown());
+    }
+
+    #[test]
+    fn blur_does_not_hide_a_manual_show() {
+        let mut t = ImTracker::default();
+        // Field focuses while the OSK is already up manually:
+        // the bridge must not claim ownership.
+        assert_eq!(t.on_focus(true, true, true), None);
+        assert!(!t.auto_shown());
+        assert_eq!(t.on_focus(false, true, true), None);
+    }
+
+    #[test]
+    fn manual_hide_while_focused_sticks() {
+        let mut t = ImTracker::default();
+        assert_eq!(t.on_focus(true, true, false), Some(true));
+        t.note_transition(true, true);
+        // User dismisses the OSK by hand mid-focus.
+        t.note_transition(false, false);
+        assert!(!t.auto_shown());
+        // The eventual blur has nothing to do.
+        assert_eq!(t.on_focus(false, true, false), None);
+    }
+
+    #[test]
+    fn manual_show_takes_ownership_from_auto() {
+        let mut t = ImTracker::default();
+        assert_eq!(t.on_focus(true, true, false), Some(true));
+        t.note_transition(true, true);
+        // Any manual transition (here a re-show via toggle off/on
+        // collapses to the hide) revokes ownership.
+        t.note_transition(false, false);
+        assert!(!t.auto_shown());
+        assert_eq!(t.on_focus(false, true, false), None);
+    }
+
+    #[test]
+    fn game_mode_focus_is_recorded_never_shown() {
+        let mut t = ImTracker::default();
+        assert_eq!(t.on_focus(true, false, false), None);
+        assert!(t.active());
+        assert!(!t.auto_shown());
+        assert_eq!(t.on_focus(false, false, false), None);
+    }
+
+    #[test]
+    fn refocus_after_blur_shows_again() {
+        let mut t = ImTracker::default();
+        assert_eq!(t.on_focus(true, true, false), Some(true));
+        t.note_transition(true, true);
+        assert_eq!(t.on_focus(false, true, true), Some(false));
+        t.note_transition(false, true);
+        assert_eq!(t.on_focus(true, true, false), Some(true));
+    }
+
+    #[test]
+    fn done_applies_only_net_transitions() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut s = ImState {
+            tx,
+            applied: false,
+            pending: None,
+            unavailable: false,
+        };
+        // Activate then Deactivate before Done: net nothing.
+        s.pending = Some(true);
+        s.pending = Some(false);
+        s.done();
+        assert!(rx.try_recv().is_err());
+        // Activate + Done emits once; a repeated Done is silent.
+        s.pending = Some(true);
+        s.done();
+        s.done();
+        assert_eq!(rx.try_recv(), Ok(ImFocusEvent::Activated));
+        assert!(rx.try_recv().is_err());
+        // Deactivate + Done emits Deactivated.
+        s.pending = Some(false);
+        s.done();
+        assert_eq!(rx.try_recv(), Ok(ImFocusEvent::Deactivated));
+    }
+}

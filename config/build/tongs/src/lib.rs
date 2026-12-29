@@ -2,6 +2,7 @@ pub mod actions;
 pub mod binds;
 pub mod classify;
 pub mod hardware;
+pub mod imbridge;
 pub mod inputplumber;
 pub mod launch;
 pub mod mode;

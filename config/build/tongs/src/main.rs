@@ -259,6 +259,19 @@ fn exec_osk_effects(effects: Vec<Effect>, extent: (u32, u32)) {
 /// The reconciler is bumped so the profile swap lands
 /// immediately.
 fn osk_set(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, show: bool) {
+    osk_set_src(shared, signal, show, false);
+}
+
+/// `osk_set` with provenance: `auto` is true only for the
+/// input-method bridge's own transitions, so the tracker's
+/// ownership record (which shows a blur may hide) stays exact —
+/// every manual path revokes auto ownership (see imbridge).
+fn osk_set_src(
+    shared: &Arc<Mutex<Shared>>,
+    signal: &Arc<ReconSignal>,
+    show: bool,
+    auto: bool,
+) {
     if show == osk_shown() {
         return;
     }
@@ -316,6 +329,9 @@ fn osk_set(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, show: bool) {
             sh.osk.on_hide();
         }
         eprintln!("tongs: osk: hidden");
+    }
+    if let Ok(mut sh) = shared.lock() {
+        sh.im.note_transition(show, auto);
     }
     signal.bump();
 }
@@ -948,6 +964,14 @@ struct Shared {
     /// captures it at show time and aborts if it has moved:
     /// a newer transition has superseded its show.
     osk_gen: u64,
+    /// Input-method bridge state (auto-show on text focus):
+    /// the pure tracker from tongs::imbridge, fed by the
+    /// bridge thread and by osk_set's transition notes.
+    im: tongs::imbridge::ImTracker,
+    /// Whether auto-show is enabled ([osk] auto_show in
+    /// tongs.toml; default on). When off, the bridge thread
+    /// is never spawned and the OSK is manual-only.
+    osk_auto_show: bool,
     /// Keys layer index (spec 8.8, Dec 28, 2026): 0 is the
     /// base shell profile; 1..=MAX_LAYER are the keys layers.
     /// While the mode is Shell, the reconciler holds
@@ -1666,6 +1690,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         osk: OskState::new(),
         osk_extent: (0, 0),
         osk_height: load_overrides().osk_height(),
+        im: tongs::imbridge::ImTracker::default(),
+        osk_auto_show: load_overrides().osk_auto_show(),
         osk_gen: 0,
         layer: 0,
         l3_hold: XHold::default(),
@@ -1674,6 +1700,7 @@ async fn run_daemon() -> anyhow::Result<()> {
     let recon_shared = shared.clone();
     let ui_shared = shared.clone();
     let tick_shared = shared.clone();
+    let im_shared = shared.clone();
     let recon_signal = Arc::new(ReconSignal::new());
     std::thread::spawn(move || {
         let mut core = DaemonCore {
@@ -1699,6 +1726,51 @@ async fn run_daemon() -> anyhow::Result<()> {
         .build()
         .await?;
     tokio::spawn(watch_inputplumber_ui_events(ui_shared, recon_signal.clone()));
+    // Input-method bridge (auto-show on text focus): the
+    // bridge thread owns a Wayland connection and the seat's
+    // zwp_input_method_v2 object; net focus transitions land
+    // here and the tracker decides what they mean for the OSK.
+    // All show/hide still funnels through osk_set, so profile
+    // precedence and step mode engage exactly as for a manual
+    // show. Disabled by [osk] auto_show = false in tongs.toml.
+    {
+        let auto_show = im_shared
+            .lock()
+            .map(|s| s.osk_auto_show)
+            .unwrap_or(true);
+        if auto_show {
+            let (im_tx, im_rx) =
+                std::sync::mpsc::channel::<tongs::imbridge::ImFocusEvent>();
+            tongs::imbridge::spawn(im_tx);
+            let im_signal = recon_signal.clone();
+            std::thread::Builder::new()
+                .name("tongs-im-glue".into())
+                .spawn(move || {
+                    while let Ok(ev) = im_rx.recv() {
+                        let action = match im_shared.lock() {
+                            Ok(mut sh) => {
+                                let shell = sh.mode == Mode::Shell;
+                                sh.im.on_focus(
+                                    ev == tongs::imbridge::ImFocusEvent::Activated,
+                                    shell,
+                                    osk_shown(),
+                                )
+                            }
+                            Err(_) => None,
+                        };
+                        if let Some(show) = action {
+                            eprintln!(
+                                "tongs: imbridge: text focus {} -> osk {}",
+                                if show { "gained" } else { "lost" },
+                                if show { "show" } else { "hide" },
+                            );
+                            osk_set_src(&im_shared, &im_signal, show, true);
+                        }
+                    }
+                })
+                .expect("spawn im glue thread");
+        }
+    }
     // OSK repeat ticker (spec 6.7 amendment): drives the model's
     // hold-to-repeat timers (direction stepping, X Backspace,
     // caret bumpers) on a 20 ms cadence.

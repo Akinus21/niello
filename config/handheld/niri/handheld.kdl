@@ -57,6 +57,13 @@ window-rule {
     match app-id="com.heroicgameslauncher.hgl"
     match app-id="net.lutris.Lutris"
     match app-id="gamescope"
+    // Content pack (audit rows 36/37): emulation + streaming clients
+    // live on the Games shelf. ES-DE is seeded here ahead of its
+    // install route (it is not on Flathub; see niello-init).
+    match app-id="org.libretro.RetroArch"
+    match app-id="org.es_de.EmulationStation-DE"
+    match app-id="com.moonlight_stream.Moonlight"
+    match app-id="io.github.streetpea.Chiaki4deck"
     open-on-workspace "games"
 }
 window-rule {

@@ -40,6 +40,19 @@ fn builtin_game(app_id: &str) -> bool {
         || id.ends_with(".exe")              // wine windows keep the exe name
         || id.starts_with("org.winehq")
         || id.contains("retroarch")
+        // Emulation frontends (content pack, audit row 36): ES-DE's
+        // window app-id; RetroArch is covered by the check above.
+        || id.contains("emulationstation")
+        || id.starts_with("org.es_de")
+        // Streaming clients (audit row 37): Moonlight and Chiaki-ng
+        // are GAME class, not launcher-class. Unlike Heroic/Lutris
+        // (stores/libraries, shell class; their children classify on
+        // their own), a streaming client's window IS the play surface
+        // for the whole session — the same reasoning that makes the
+        // Steam client itself GAME class. Game mode gives them the
+        // game input profile while they are focused.
+        || id.contains("moonlight")
+        || id.contains("chiaki")
 }
 
 /// Classify one window. Override table wins over builtins in both
@@ -160,6 +173,26 @@ mod tests {
             },
         );
         assert_eq!(classify(&win("steam_app_999"), &t2), Class::App);
+    }
+
+    #[test]
+    fn emulation_and_streaming_clients_are_game() {
+        let t = OverrideTable::default();
+        assert_eq!(classify(&win("org.libretro.RetroArch"), &t), Class::Game);
+        assert_eq!(
+            classify(&win("org.es_de.EmulationStation-DE"), &t),
+            Class::Game
+        );
+        assert_eq!(
+            classify(&win("com.moonlight_stream.Moonlight"), &t),
+            Class::Game
+        );
+        assert_eq!(
+            classify(&win("io.github.streetpea.Chiaki4deck"), &t),
+            Class::Game
+        );
+        // OBS is a desktop tool, never a game (audit row 34).
+        assert_eq!(classify(&win("com.obsproject.Studio"), &t), Class::App);
     }
 
     #[test]

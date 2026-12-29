@@ -866,6 +866,21 @@ IRONEOF
             "net.davidotek.pupgui2"
             "com.heroicgameslauncher.hgl"
             "net.lutris.Lutris"
+            # Content pack (gap audit rows 36/37, Dec 28, 2026):
+            # emulation + game-streaming clients. All three are
+            # classified GAME by Tongs and shelved on Games by the
+            # handheld niri rules.
+            "org.libretro.RetroArch"
+            "com.moonlight_stream.Moonlight"
+            "io.github.streetpea.Chiaki4deck"
+            # ES-DE (org.es_de.EmulationStation-DE) is deliberately
+            # NOT listed: verified Dec 28, 2026 it is not published
+            # on Flathub (remote-ls + remote-info both miss), so an
+            # entry here would fail every init pass. Its classifier
+            # and niri shelf seeds are already in place for the day
+            # an install route (Flathub or upstream bundle) lands.
+            # Sunshine is also not listed: it is a streaming HOST,
+            # and the handheld is a streaming client (audit row 37).
         )
         for fp in "${GAMING_FLATPAKS[@]}"; do
             if ! flatpak list --user --app 2>/dev/null | grep -q "$fp"; then
@@ -913,6 +928,29 @@ IRONEOF
         else
             ok "Handheld: MangoHud extension (present)"
         fi
+
+        # Recording preset (gap audit row 34, Dec 28, 2026): OBS
+        # Studio plus the obs-vkcapture plugin and its Vulkan layer,
+        # so game capture works out of the box. OBS is a desktop
+        # app: Tongs classifies it App and it shelves on Apps, not
+        # Games. The VulkanLayer ref is unbranched here; flatpak
+        # resolves the branch matching OBS's runtime, the same
+        # approach as the MangoHud extension above.
+        RECORDING_FLATPAKS=(
+            "com.obsproject.Studio"
+            "com.obsproject.Studio.Plugin.OBSVkCapture"
+            "org.freedesktop.Platform.VulkanLayer.OBSVkCapture"
+        )
+        for fp in "${RECORDING_FLATPAKS[@]}"; do
+            if ! flatpak list --user 2>/dev/null | grep -q "$fp"; then
+                log "Handheld: installing recording $fp..."
+                bounded 1800 flatpak install --user -y flathub "$fp" 2>&1 \
+                    && ok "Handheld: recording $fp installed" \
+                    || warn "Handheld: recording $fp install failed"
+            else
+                ok "Handheld: recording $fp (present)"
+            fi
+        done
 
         # Tongs and the OSK are user units enabled globally in the
         # image; report their state so a dead daemon is visible in

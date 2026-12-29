@@ -119,6 +119,60 @@ impl GamescopePreset {
     }
 }
 
+/// Apply a per-game fix's launch options to a command
+/// (audit row 4). Steam launch-options syntax: the string is
+/// split shell-style; when a `%command%` token is present the
+/// game command replaces it, otherwise the tokens are placed
+/// before the command (the wrapper form, e.g. "gamemoderun").
+/// Environment embedded in the options (leading KEY=VALUE
+/// tokens before %command%) stays in the token stream, where
+/// `env`-style wrappers and Steam both honour it; the separate
+/// `env` field is applied as real process environment by the
+/// caller. An unparseable string leaves the command unchanged
+/// rather than breaking the launch.
+pub fn apply_launch_options(command: &[String], launch_options: Option<&str>) -> Vec<String> {
+    let Some(opts) = launch_options else {
+        return command.to_vec();
+    };
+    let Some(tokens) = shlex::split(opts) else {
+        return command.to_vec();
+    };
+    if tokens.is_empty() {
+        return command.to_vec();
+    }
+    if let Some(pos) = tokens.iter().position(|t| t == "%command%") {
+        let mut out: Vec<String> = tokens[..pos].to_vec();
+        out.extend(command.iter().cloned());
+        out.extend(tokens[pos + 1..].iter().cloned());
+        out
+    } else {
+        let mut out = tokens;
+        out.extend(command.iter().cloned());
+        out
+    }
+}
+
+/// Parse a per-game fix's `env` field: space-separated
+/// KEY=VALUE pairs. Pairs without '=' or with an empty key
+/// are dropped (a typo must not break the launch).
+pub fn parse_env(env: Option<&str>) -> Vec<(String, String)> {
+    let Some(env) = env else { return Vec::new() };
+    let Some(tokens) = shlex::split(env) else {
+        return Vec::new();
+    };
+    tokens
+        .iter()
+        .filter_map(|t| {
+            let (k, v) = t.split_once('=')?;
+            if k.is_empty() {
+                None
+            } else {
+                Some((k.to_string(), v.to_string()))
+            }
+        })
+        .collect()
+}
+
 /// Resolve the preset for one launch (spec 10.3, audit
 /// row 6). Explicit CLI flags win over the per-game table;
 /// in the table, `launch_preset` wins over the legacy
@@ -218,6 +272,24 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn fix_launch_options_and_env() {
+        // Wrapper form: tokens go before the command.
+        let out = apply_launch_options(&cmd(), Some("gamemoderun"));
+        assert_eq!(out[0], "gamemoderun");
+        assert_eq!(&out[1..], cmd().as_slice());
+        // %command% form: command replaces the token, suffix kept.
+        let out = apply_launch_options(&cmd(), Some("PROTON_LOG=1 %command% -dx11"));
+        assert_eq!(out, vec!["PROTON_LOG=1", "steam", "-applaunch", "1245620", "-dx11"]);
+        // Absent / unparseable options leave the command alone.
+        assert_eq!(apply_launch_options(&cmd(), None), cmd());
+        assert_eq!(apply_launch_options(&cmd(), Some("'unterminated")), cmd());
+        // Env parsing keeps only KEY=VALUE pairs.
+        assert_eq!(parse_env(Some("DXVK_HUD=fps BAD VKD3D_CONFIG=dxr")),
+            vec![("DXVK_HUD".to_string(), "fps".to_string()), ("VKD3D_CONFIG".to_string(), "dxr".to_string())]);
+        assert!(parse_env(None).is_empty());
+    }
+
     fn empty_command_is_unchanged() {
         let p = GamescopePreset::battery();
         assert!(p.wrap(&[]).is_empty());

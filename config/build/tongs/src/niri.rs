@@ -231,6 +231,33 @@ impl NiriClient {
         Ok(())
     }
 
+    /// Set an output's variable refresh rate mode (spec 9.3).
+    ///
+    /// The request shape is niri-ipc 26.04's: the Vrr variant
+    /// wraps a VrrToSet struct under its own "vrr" key (the
+    /// flatten in the crate is clap-only, not serde), and
+    /// VrrToSet requires BOTH fields — {"vrr": bool,
+    /// "on_demand": bool}. Verified on the wire against the
+    /// pinned niri 26.04 on the Ally, Dec 28, 2026: the nested
+    /// shape returns OutputConfigChanged=Applied; the flattened
+    /// and single-field shapes return "error parsing request".
+    /// on_demand is always false here: the quick-settings
+    /// toggle is a plain on/off (spec 9.3), not the window-rule
+    /// mode. Like set_output_mode, "Applied" is not proof;
+    /// callers verify via outputs().
+    pub fn set_output_vrr(&self, output: &str, enabled: bool) -> anyhow::Result<()> {
+        let body = serde_json::json!({
+            "Output": {"output": output, "action": {"Vrr": {"vrr": {
+                "vrr": enabled, "on_demand": false
+            }}}}
+        });
+        let reply = self.request(&body.to_string())?;
+        if reply.contains("\"Err\"") {
+            anyhow::bail!("niri output VRR set failed: {reply}");
+        }
+        Ok(())
+    }
+
     /// Open the event stream; returns a buffered reader yielding one
     /// event JSON object per line.
     pub fn event_stream(&self) -> anyhow::Result<BufReader<UnixStream>> {

@@ -82,6 +82,12 @@ enum Cmd {
     Focus { id: u64 },
     /// Set the internal panel refresh rate in Hz (spec 9.3).
     SetRefresh { hz: u32 },
+    /// Set variable refresh rate on the internal panel
+    /// (spec 9.3): `tongs set-vrr on|off`, verified by read-back.
+    SetVrr {
+        #[arg(value_parser = clap::builder::BoolishValueParser::new())]
+        on: bool,
+    },
     /// Hardware quick actions (spec 9).
     Hw {
         #[command(subcommand)]
@@ -151,6 +157,18 @@ enum GameCmd {
         /// Virtual gamepad target: xbox, dualsense, or "none" to clear.
         #[arg(long)]
         virtual_target: Option<String>,
+        /// Per-game fix note (audit row 4): why this title
+        /// needs a fix; "clear" removes it.
+        #[arg(long)]
+        fix_note: Option<String>,
+        /// Per-game launch options (audit row 4), Steam
+        /// syntax, e.g. "gamemoderun %command%"; "clear" removes.
+        #[arg(long)]
+        launch_options: Option<String>,
+        /// Per-game environment (audit row 4): space-separated
+        /// KEY=VALUE pairs; "clear" removes.
+        #[arg(long)]
+        env: Option<String>,
     },
 }
 
@@ -2320,10 +2338,23 @@ fn run_launch(
     let ov = app.as_deref().and_then(|a| table.lookup(a));
     let fps_limit = table.perf().fps_limit.unwrap_or(0);
     let preset = tongs::launch::preset_for(ov, battery, gamescope, fps_limit);
-    let wrapped = preset.wrap(&command);
-    let status = std::process::Command::new(&wrapped[0])
-        .args(&wrapped[1..])
-        .status()?;
+    // Per-game fix (audit row 4): launch options wrap the game
+    // command first (innermost), the gamescope preset wraps
+    // that; the fix's env pairs become the child's environment.
+    let fixed = tongs::launch::apply_launch_options(
+        &command,
+        ov.and_then(|o| o.launch_options.as_deref()),
+    );
+    let wrapped = preset.wrap(&fixed);
+    if wrapped.is_empty() {
+        anyhow::bail!("empty launch command");
+    }
+    let mut cmd = std::process::Command::new(&wrapped[0]);
+    cmd.args(&wrapped[1..]);
+    for (k, v) in tongs::launch::parse_env(ov.and_then(|o| o.env.as_deref())) {
+        cmd.env(k, v);
+    }
+    let status = cmd.status()?;
     std::process::exit(status.code().unwrap_or(1));
 }
 
@@ -2737,8 +2768,11 @@ fn run_game(cmd: GameCmd) -> anyhow::Result<()> {
                     println!("launch_preset={}", ov.launch_preset.clone().unwrap_or_default());
                     println!("virtual_target={}", ov.virtual_target.clone().unwrap_or_default());
                     println!("gamescope={}", ov.gamescope.map(|b| b.to_string()).unwrap_or_default());
+                    println!("fix_note={}", ov.fix_note.clone().unwrap_or_default());
+                    println!("launch_options={}", ov.launch_options.clone().unwrap_or_default());
+                    println!("env={}", ov.env.clone().unwrap_or_default());
                 }
-                None => println!("app_id={app_id}\ntdp=\nlaunch_preset=\nvirtual_target=\ngamescope="),
+                None => println!("app_id={app_id}\ntdp=\nlaunch_preset=\nvirtual_target=\ngamescope=\nfix_note=\nlaunch_options=\nenv="),
             }
             Ok(())
         }
@@ -2747,6 +2781,9 @@ fn run_game(cmd: GameCmd) -> anyhow::Result<()> {
             tdp,
             preset,
             virtual_target,
+            fix_note,
+            launch_options,
+            env,
         } => {
             if let Some(t) = &tdp {
                 if t.eq_ignore_ascii_case("global") || t.eq_ignore_ascii_case("clear") {
@@ -2794,6 +2831,25 @@ fn run_game(cmd: GameCmd) -> anyhow::Result<()> {
                     println!("{app_id}: virtual_target = {v}");
                 } else {
                     anyhow::bail!("unknown virtual target {v:?}; choose xbox, dualsense, or none");
+                }
+            }
+            // Per-game fix fields (audit row 4). Free-form
+            // strings, persisted verbatim (TOML-escaped); the
+            // justification note and the fix travel together.
+            for (key, val) in [
+                ("fix_note", &fix_note),
+                ("launch_options", &launch_options),
+                ("env", &env),
+            ] {
+                if let Some(v) = val {
+                    if v.eq_ignore_ascii_case("clear") {
+                        persist_app_pref(&app_id, key, None)?;
+                        println!("{app_id}: {key} cleared");
+                    } else {
+                        let esc = v.replace('\\', "\\\\").replace('"', "\\\"");
+                        persist_app_pref(&app_id, key, Some(&format!("\"{esc}\"")))?;
+                        println!("{app_id}: {key} = {v}");
+                    }
                 }
             }
             Ok(())
@@ -2859,6 +2915,7 @@ async fn main() -> anyhow::Result<()> {
             niri.focus_window(id)
         }
         Cmd::SetRefresh { hz } => run_set_refresh(hz),
+        Cmd::SetVrr { on } => run_set_vrr(on),
         Cmd::Hw { cmd } => run_hw(cmd),
         Cmd::Binds { cmd } => run_binds(cmd),
     }
@@ -2938,6 +2995,13 @@ fn run_state() -> anyhow::Result<()> {
     let (rates, current) = refresh_state().unwrap_or_default();
     println!("refresh_rates={rates}");
     println!("refresh_current={current}");
+    // VRR on the internal panel (spec 9.3): "true"/"false", or
+    // "unsupported" when the panel cannot do VRR at all, so the
+    // quick panel can say so instead of offering a dead toggle.
+    // Empty when niri is unreachable.
+    let (vrr_supported, vrr_enabled) = vrr_state().unwrap_or_default();
+    println!("vrr_supported={vrr_supported}");
+    println!("vrr_enabled={vrr_enabled}");
     println!("on_ac={}", st.on_ac);
     println!("battery_pct={}", st.battery_pct.map(|b| b.to_string()).unwrap_or_else(|| "0".into()));
     println!("charge_limit_pct={}", st.charge_limit_pct.map(|b| b.to_string()).unwrap_or_else(|| "-1".into()));
@@ -2953,7 +3017,50 @@ fn run_state() -> anyhow::Result<()> {
         None => "-1,-1".to_string(),
     };
     println!("fan_rpm={fan_rpm}");
+    // Storage free space (audit row 21, P2-14): statvfs on the
+    // home volume (the Steam library at ~/.local/share/Steam
+    // lives on the same filesystem) and on the first mounted
+    // microSD under /run/media/<user>, when one is present.
+    // GB are decimal, matching `df -h`-style reporting closely
+    // enough for a free-space line (exact bytes in *_bytes).
+    let home = std::env::var("HOME").unwrap_or_default();
+    if let Some((free, total)) = statvfs_bytes(std::path::Path::new(&home)) {
+        println!("storage_home_free_gb={}", free / 1_000_000_000);
+        println!("storage_home_total_gb={}", total / 1_000_000_000);
+        println!("storage_home_free_bytes={free}");
+    } else {
+        println!("storage_home_free_gb=");
+        println!("storage_home_total_gb=");
+        println!("storage_home_free_bytes=");
+    }
+    let mut card_free = String::new();
+    if let Ok(entries) = std::fs::read_dir("/run/media") {
+        'outer: for user_dir in entries.flatten() {
+            if let Ok(cards) = std::fs::read_dir(user_dir.path()) {
+                for card in cards.flatten() {
+                    if let Some((free, _)) = statvfs_bytes(&card.path()) {
+                        card_free = (free / 1_000_000_000).to_string();
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+    println!("storage_card_free_gb={card_free}");
     Ok(())
+}
+
+/// (free, total) bytes for the filesystem holding `path`,
+/// via statvfs. None when the call fails.
+fn statvfs_bytes(path: &std::path::Path) -> Option<(u64, u64)> {
+    let cpath = std::ffi::CString::new(path.as_os_str().to_string_lossy().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(cpath.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let free = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+    let total = (st.f_blocks as u64).saturating_mul(st.f_frsize as u64);
+    Some((free, total))
 }
 
 fn run_windows() -> anyhow::Result<()> {
@@ -3041,6 +3148,38 @@ fn refresh_state() -> Option<(String, String)> {
         .collect::<Vec<_>>()
         .join(",");
     Some((rates, ((cur_mhz + 500) / 1000).to_string()))
+}
+
+/// (vrr_supported, vrr_enabled) for the internal panel, as
+/// "true"/"false" strings for `tongs state`.
+fn vrr_state() -> Option<(String, String)> {
+    let niri = NiriClient::from_env().ok()?;
+    let outputs = niri.outputs().ok()?;
+    let (_, out) = pick_output(&outputs)?;
+    let supported = out["vrr_supported"].as_bool()?;
+    let enabled = out["vrr_enabled"].as_bool()?;
+    Some((supported.to_string(), enabled.to_string()))
+}
+
+fn run_set_vrr(on: bool) -> anyhow::Result<()> {
+    let niri = NiriClient::from_env()?;
+    let outputs = niri.outputs()?;
+    let (name, out) = pick_output(&outputs)
+        .ok_or_else(|| anyhow::anyhow!("no output with a current mode found"))?;
+    if out["vrr_supported"].as_bool() != Some(true) {
+        anyhow::bail!("output {name} does not support VRR");
+    }
+    niri.set_output_vrr(&name, on)?;
+    // "Applied" is not proof: re-query and compare.
+    let after = niri.outputs()?;
+    let now = after.get(&name).and_then(|o| o["vrr_enabled"].as_bool());
+    if now != Some(on) {
+        anyhow::bail!(
+            "niri reported Applied but output {name} vrr_enabled is {now:?}, not {on}"
+        );
+    }
+    println!("output {name} VRR {}", if on { "on" } else { "off" });
+    Ok(())
 }
 
 fn run_set_refresh(hz: u32) -> anyhow::Result<()> {

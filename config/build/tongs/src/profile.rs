@@ -100,6 +100,23 @@ pub struct AppOverride {
     /// LAUNCH_PRESETS. Present beats the `gamescope` bool;
     /// "none" is an explicit no-wrap choice.
     pub launch_preset: Option<String>,
+    /// Per-game fix note (audit row 4): a human-readable
+    /// record of WHY this title needs a fix (a documented
+    /// requirement, not a guess). Carried in the table so the
+    /// fix and its justification can never drift apart.
+    pub fix_note: Option<String>,
+    /// Per-game launch options (audit row 4), Steam syntax:
+    /// tokens placed before the game command, with `%command%`
+    /// marking where the command goes when present (e.g.
+    /// "gamemoderun %command%", "PROTON_LOG=1 %command%").
+    /// Applied by `tongs launch` (see launch::apply_fix);
+    /// for titles launched from inside Steam itself, the same
+    /// string belongs in Steam's per-game Launch Options field.
+    pub launch_options: Option<String>,
+    /// Per-game environment (audit row 4): space-separated
+    /// KEY=VALUE pairs applied by `tongs launch` to the child
+    /// process (e.g. "DXVK_HUD=fps VKD3D_CONFIG=dxr").
+    pub env: Option<String>,
 }
 
 impl AppOverride {
@@ -111,6 +128,13 @@ impl AppOverride {
             || self.launch_preset.is_some()
             || self.virtual_target.is_some()
             || self.gamescope.is_some()
+    }
+
+    /// True when the entry carries a per-game fix (audit
+    /// row 4): launch options, environment, or just the note
+    /// documenting a requirement handled elsewhere.
+    pub fn has_fix(&self) -> bool {
+        self.launch_options.is_some() || self.env.is_some() || self.fix_note.is_some()
     }
 }
 

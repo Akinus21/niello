@@ -84,10 +84,10 @@ enum Cmd {
     SetRefresh { hz: u32 },
     /// Set variable refresh rate on the internal panel
     /// (spec 9.3): `tongs set-vrr on|off`, verified by read-back.
-    SetVrr {
-        #[arg(value_parser = clap::builder::BoolishValueParser::new())]
-        on: bool,
-    },
+    /// (A plain String, parsed in run_set_vrr: a bool field with
+    /// a value parser makes clap treat it as a flag and reject
+    /// the value — proven on device Dec 28, 2026.)
+    SetVrr { on: String },
     /// Hardware quick actions (spec 9).
     Hw {
         #[command(subcommand)]
@@ -2915,7 +2915,7 @@ async fn main() -> anyhow::Result<()> {
             niri.focus_window(id)
         }
         Cmd::SetRefresh { hz } => run_set_refresh(hz),
-        Cmd::SetVrr { on } => run_set_vrr(on),
+        Cmd::SetVrr { on } => run_set_vrr(parse_on_off(&on)?),
         Cmd::Hw { cmd } => run_hw(cmd),
         Cmd::Binds { cmd } => run_binds(cmd),
     }
@@ -3159,6 +3159,14 @@ fn vrr_state() -> Option<(String, String)> {
     let supported = out["vrr_supported"].as_bool()?;
     let enabled = out["vrr_enabled"].as_bool()?;
     Some((supported.to_string(), enabled.to_string()))
+}
+
+fn parse_on_off(s: &str) -> anyhow::Result<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Ok(true),
+        "off" | "false" | "no" | "0" => Ok(false),
+        _ => anyhow::bail!("expected on|off, got {s:?}"),
+    }
 }
 
 fn run_set_vrr(on: bool) -> anyhow::Result<()> {

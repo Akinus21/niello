@@ -1,4 +1,6 @@
-# Niello Handheld pad update surface (P1-6, image-pending Dec 28, 2026).
+# Niello Handheld pad update surface (P1-6; shipped in 4b2758f,
+# argument-form fix Dec 28, 2026 — image-pending, lands on the
+# next switch).
 #
 # Why sudoers and not polkit: bootc has no polkit action — it
 # checks for root directly (`bootc status` as a normal user
@@ -7,14 +9,32 @@
 # cannot authorize it. The narrow unattended path is passwordless
 # sudo for exactly three bootc subcommands, for wheel users only:
 # stage an update, stage a rollback, read status. No wildcards:
-# sudoers matches the command line as written, and any other
-# bootc subcommand (switch, delete, ...) still needs full auth
-# (Duo). Reboot needs nothing here: logind's
-# org.freedesktop.login1.reboot already allows the active local
-# session (allow_active=yes, CanReboot=yes on device).
+# with an argument list specified and no wildcards in it, sudo
+# requires the user's command line to match it EXACTLY, so any
+# other bootc subcommand or extra flag (switch, delete,
+# upgrade --apply, status --json, ...) does not match this rule
+# and still needs full auth (Duo). Reboot needs nothing here:
+# logind's org.freedesktop.login1.reboot already allows the
+# active local session (allow_active=yes, CanReboot=yes on
+# device).
 #
-# Scope note: `bootc upgrade` with extra flags (e.g. --apply)
-# does NOT match the first line (sudoers requires the exact
-# argument list when arguments are specified), so the pad
-# surface's plain invocations are the only ones covered.
-%wheel ALL=(root) NOPASSWD: /usr/bin/bootc upgrade "", /usr/bin/bootc rollback "", /usr/bin/bootc status ""
+# Two traps, both proven Dec 28, 2026 in a Fedora 44 rig running
+# the Ally's exact sudo (1.9.17p2) against a replica of its
+# policy (main file + 10-wheel + this file):
+#   1. Do NOT append "" to a subcommand. The originally shipped
+#      form, `/usr/bin/bootc status ""`, looks like "status and
+#      nothing else" but never matches a real `bootc status`
+#      invocation: in isolation the Cmnd resolves to NO match at
+#      all, and in the full policy every bootc command fell
+#      through to the broad %wheel entry — which is why the
+#      Ally's pad updates kept demanding Duo after the image
+#      carrying 4b2758f landed, even though the file was present,
+#      visudo-clean, and listed by `sudo -l`. The bare form
+#      below already means exactly that one argument, no more.
+#   2. This file must sort AFTER every broad %wheel rule
+#      (sudoers.d lexical order; the Containerfile's 10-wheel
+#      and the main file's line-107 %wheel both precede 20-).
+#      Sudo applies the LAST matching entry: the same rule at
+#      05-niello-bootc loses to 10-wheel and the password
+#      requirement comes back.
+%wheel ALL=(root) NOPASSWD: /usr/bin/bootc upgrade, /usr/bin/bootc rollback, /usr/bin/bootc status

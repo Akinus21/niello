@@ -300,6 +300,13 @@ impl Target {
                 "ui_osk_layer" => "Keyboard: switch layer".to_string(),
                 "ui_osk_caret_left" => "Keyboard: caret left".to_string(),
                 "ui_osk_caret_right" => "Keyboard: caret right".to_string(),
+                // Free pointer (focus flip, Dec 29, 2026): the
+                // osk profile's right stick, integrated by
+                // Tongs so RT can route by pointer position.
+                "ui_osk_ptr_up" => "Keyboard: pointer up".to_string(),
+                "ui_osk_ptr_down" => "Keyboard: pointer down".to_string(),
+                "ui_osk_ptr_left" => "Keyboard: pointer left".to_string(),
+                "ui_osk_ptr_right" => "Keyboard: pointer right".to_string(),
                 "ui_lock" => "Lock".to_string(),
                 "ui_screenshot" => "Screenshot".to_string(),
                 // L3 in the shell profile: Tongs splits the press

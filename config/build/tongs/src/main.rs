@@ -22,7 +22,7 @@ use tongs::hardware::{
 use tongs::inputplumber::{InputPlumber, InterceptMode, ReconcileOutcome};
 use tongs::mode::{Action, Event, Mode, StateMachine};
 use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace};
-use tongs::osk::{Dir, Effect, OskState, Shot};
+use tongs::osk::{Dir, Effect, OskFocus, OskState, Shot};
 use tongs::pin::{AttemptOutcome, AttemptState, PinVerifier};
 use tongs::profile::OverrideTable;
 
@@ -302,6 +302,27 @@ fn announce_layer(layer: u8) {
     noctalia_msg(&["osd-show", "layers", &text]);
 }
 
+/// Text of the OSK focus-flip toast (Dec 29, 2026). Pure so
+/// the wording is unit-testable, like layer_osd_text.
+fn osk_focus_osd_text(keyboard: bool) -> &'static str {
+    if keyboard {
+        "Keyboard"
+    } else {
+        "Window"
+    }
+}
+
+/// Fire the focus-flip toast. Called only on an actual flip
+/// (the daemon compares the model's sub-state across each
+/// event), never per click: repeated RT clicks in the app
+/// stay silent, and the toast arrives exactly when the
+/// buttons change meaning — the layer-toast precedent. Same
+/// proven osd-show path as announce_layer.
+fn announce_osk_focus(focus: OskFocus) {
+    let text = osk_focus_osd_text(focus == OskFocus::Keyboard);
+    noctalia_msg(&["osd-show", "layers", text]);
+}
+
 // wvkbd 0.19.4 (the shipped COPR build) has no SIGRTMIN toggle:
 // SIGRTMIN kills it (verified on device Dec 22, 2026, exit
 // status 163 in the unit journal). Its real interface is
@@ -393,7 +414,13 @@ fn osk_set_src(
                 sh.osk_extent = extent;
                 sh.osk_gen += 1;
                 let gen = sh.osk_gen;
-                let fx = sh.osk.on_show(rect, probe_ok);
+                let output = match rect {
+                    Some(_) if extent != (0, 0) => {
+                        Some((extent.0 as f64, extent.1 as f64))
+                    }
+                    _ => None,
+                };
+                let fx = sh.osk.on_show(rect, probe_ok, output);
                 (fx, sh.osk.step_active, Some(gen))
             }
             Err(_) => (Vec::new(), false, None),
@@ -657,6 +684,14 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
 /// on every value >= 0.5 typed the highlighted key once per
 /// streamed event (Dec 28, 2026). Dismiss is an action on the
 /// daemon, not a model effect.
+///
+/// The focus flip (Dec 29, 2026) also routes here: confirm
+/// goes through the model's position routing (confirm_press —
+/// a click outside the OSK rectangle is a plain app click and
+/// flips logical focus to App; a step flips it back), the
+/// right stick's ui_osk_ptr_* events feed the model's free
+/// pointer, and a flip across this event is journaled and
+/// toasted by announce_osk_focus.
 fn handle_osk_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
@@ -671,16 +706,37 @@ fn handle_osk_event(
         }
         return;
     }
-    let (effects, extent) = match shared.lock() {
+    let (effects, extent, flip) = match shared.lock() {
         Ok(mut sh) => {
+            let focus_before = sh.osk.focus();
             let fx = match event {
                 "ui_osk_up" => sh.osk.direction_event(Dir::Up, value, now),
                 "ui_osk_down" => sh.osk.direction_event(Dir::Down, value, now),
                 "ui_osk_left" => sh.osk.direction_event(Dir::Left, value, now),
                 "ui_osk_right" => sh.osk.direction_event(Dir::Right, value, now),
+                // The right stick is the free pointer (focus
+                // flip, Dec 29, 2026): the model integrates the
+                // deflection in its tick and tracks the exact
+                // position RT's routing depends on.
+                "ui_osk_ptr_up" => {
+                    sh.osk.pointer_event(Dir::Up, value);
+                    Vec::new()
+                }
+                "ui_osk_ptr_down" => {
+                    sh.osk.pointer_event(Dir::Down, value);
+                    Vec::new()
+                }
+                "ui_osk_ptr_left" => {
+                    sh.osk.pointer_event(Dir::Left, value);
+                    Vec::new()
+                }
+                "ui_osk_ptr_right" => {
+                    sh.osk.pointer_event(Dir::Right, value);
+                    Vec::new()
+                }
                 "ui_osk_confirm" => {
                     if sh.osk.shot_edge(Shot::Confirm, value) {
-                        sh.osk.confirm()
+                        sh.osk.confirm_press()
                     } else {
                         Vec::new()
                     }
@@ -731,11 +787,27 @@ fn handle_osk_event(
                 }
                 _ => Vec::new(),
             };
-            (fx, sh.osk_extent)
+            let focus_after = sh.osk.focus();
+            let flip = (focus_after != focus_before).then_some(focus_after);
+            (fx, sh.osk_extent, flip)
         }
         Err(_) => return,
     };
     exec_osk_effects(effects, extent);
+    // A logical focus flip (Dec 29, 2026) is journaled and
+    // toasted — on the transition only, so the feedback can't
+    // get chatty (see announce_osk_focus).
+    if let Some(focus) = flip {
+        eprintln!(
+            "tongs: osk: focus -> {}",
+            if focus == OskFocus::Keyboard {
+                "keyboard"
+            } else {
+                "window"
+            }
+        );
+        announce_osk_focus(focus);
+    }
     // A confirm can suspend step mode (the Emoji key leaves the
     // modelled layers); bump so the reconciler restores the
     // layer/mode profile even though the OSK is still up.
@@ -3504,6 +3576,12 @@ mod tests {
         assert_eq!(layer_osd_text(0), "Layer: Base");
         assert_eq!(layer_osd_text(1), "Layer 1: Iron");
         assert_eq!(layer_osd_text(4), "Layer 4: More");
+    }
+
+    #[test]
+    fn osk_focus_toast_text() {
+        assert_eq!(osk_focus_osd_text(true), "Keyboard");
+        assert_eq!(osk_focus_osd_text(false), "Window");
     }
 
     #[test]

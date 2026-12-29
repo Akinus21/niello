@@ -172,17 +172,52 @@ mapping:
     target_events:
       - dbus: ui_osk_caret_right
 
-  # Right stick stays the free pointer; R3 scrolls up, as in
+  # Right stick is the free pointer, but routed through
+  # Tongs (focus flip, Dec 29, 2026): the four directions emit
+  # ui_osk_ptr_* events carrying the deflection, and Tongs
+  # integrates them into pointer motion at 800 px/s with its
+  # virtual-pointer actuator. It used to be InputPlumber's
+  # relative mouse, but then Tongs could not know where the
+  # pointer was — and RT's routing (a click outside the OSK
+  # rectangle goes to the app, a click inside presses the
+  # highlighted key) depends on knowing. R3 scrolls up, as in
   # the shell profile. L3 is unmapped in this profile.
-  - name: Joystick Mouse
+  - name: Pointer Up
     source_event:
       gamepad:
         axis:
           name: RightStick
+          direction: up
+          deadzone: 0.15
     target_events:
-      - mouse:
-          motion:
-            speed_pps: 800
+      - dbus: ui_osk_ptr_up
+  - name: Pointer Down
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+          direction: down
+          deadzone: 0.15
+    target_events:
+      - dbus: ui_osk_ptr_down
+  - name: Pointer Left
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+          direction: left
+          deadzone: 0.15
+    target_events:
+      - dbus: ui_osk_ptr_left
+  - name: Pointer Right
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+          direction: right
+          deadzone: 0.15
+    target_events:
+      - dbus: ui_osk_ptr_right
   - name: R3
     source_event:
       gamepad:

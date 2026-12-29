@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 use clap::{Parser, Subcommand};
 use tongs::classify::{classify_with_context, Class, WindowInfo};
 use tongs::hardware::{
-    detect_current, HardwareBackend, PowerStationBackend, TdpProfile,
+    detect_current, FanCurve, HardwareBackend, PowerStationBackend, TdpProfile,
 };
 use tongs::inputplumber::{InputPlumber, InterceptMode, ReconcileOutcome};
 use tongs::launch::GamescopePreset;
@@ -138,6 +138,10 @@ enum HwCmd {
     CycleTdp,
     /// Set the battery charge limit percent (60-100).
     SetChargeLimit { pct: u32 },
+    /// Print fan RPM and the active fan curve.
+    Fan,
+    /// Set a fan-curve preset: quiet, balanced, performance.
+    SetFanCurve { preset: String },
 }
 
 fn profile_path(name: &str) -> String {
@@ -979,6 +983,13 @@ struct Shared {
     /// advanced by ui_layer_next, cleared by ui_layer or by
     /// entering game mode.
     layer: u8,
+    /// The focused game's virtual-target choice (spec 6.8):
+    /// true when its override says `virtual_target =
+    /// "dualsense"`, so game mode loads niello-game-dualsense
+    /// (the DS5 target, the one with gyro axes) instead of
+    /// niello-game (xbox-series). Set by DaemonCore on every
+    /// game focus, cleared on shell focus.
+    game_dualsense: bool,
     /// L3 hold detector, same press/poll/release machinery as
     /// X: tap closes the focused window, hold enters the keys
     /// layer. Fed by ui_l3 presses/releases.
@@ -1007,13 +1018,13 @@ impl DaemonCore {
                     // machine's current mode is the source of truth
                     // for the (intercept, profile) pair, with the
                     // keys layer choosing the shell profile.
-                    let (layer, osk_active) = self
+                    let (layer, osk_active, game_dualsense) = self
                         .shared
                         .lock()
-                        .map(|s| (s.layer, s.osk.step_active))
-                        .unwrap_or((0, false));
+                        .map(|s| (s.layer, s.osk.step_active, s.game_dualsense))
+                        .unwrap_or((0, false, false));
                     let (mode, profile_name) =
-                        desired_profile(self.sm.mode(), layer, osk_active);
+                        desired_profile(self.sm.mode(), layer, osk_active, game_dualsense);
                     let profile = profile_path(profile_name);
                     match self.ip.apply_mode(mode, &profile) {
                         Ok(0) => {
@@ -1071,6 +1082,27 @@ impl DaemonCore {
                         &self.overrides,
                         ws_name.eq_ignore_ascii_case("games"),
                     );
+                    // Per-app virtual target (spec 6.8): a game
+                    // whose override asks for the DualSense
+                    // target gets the DS5 profile (gyro axes);
+                    // everything else keeps the Xbox target.
+                    // Shell focus clears the flag so a stale
+                    // choice never greets the next game.
+                    let dualsense = class == Class::Game
+                        && self
+                            .overrides
+                            .lookup(&info.app_id)
+                            .and_then(|o| o.virtual_target.as_deref())
+                            == Some("dualsense");
+                    if let Ok(mut sh) = self.shared.lock() {
+                        if sh.game_dualsense != dualsense {
+                            sh.game_dualsense = dualsense;
+                            eprintln!(
+                                "tongs: game virtual target: {}",
+                                if dualsense { "dualsense (ds5)" } else { "xbox" }
+                            );
+                        }
+                    }
                     let ev = match class {
                         Class::Game => Event::FocusGame,
                         Class::App => Event::FocusShell,
@@ -1200,6 +1232,7 @@ fn desired_profile(
     mode: Mode,
     layer: u8,
     osk_active: bool,
+    game_dualsense: bool,
 ) -> (InterceptMode, &'static str) {
     match mode {
         Mode::Shell => {
@@ -1209,7 +1242,7 @@ fn desired_profile(
                 (InterceptMode::Pass, tongs::mode::layer_profile(layer))
             }
         }
-        Mode::Game => desired_for_mode(mode),
+        Mode::Game => (InterceptMode::Pass, tongs::mode::game_profile(game_dualsense)),
     }
 }
 
@@ -1298,6 +1331,10 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
             .lock()
             .map(|s| s.osk.step_active)
             .unwrap_or(false);
+        let game_dualsense = shared
+            .lock()
+            .map(|s| s.game_dualsense)
+            .unwrap_or(false);
         let (want, profile_name, profile);
         if capturing {
             want = InterceptMode::Pass;
@@ -1306,7 +1343,7 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
                 .to_string_lossy()
                 .into_owned();
         } else {
-            let (w, name) = desired_profile(mode, layer, osk_active);
+            let (w, name) = desired_profile(mode, layer, osk_active, game_dualsense);
             want = w;
             profile_name = name;
             profile = profile_path(name);
@@ -1461,6 +1498,187 @@ async fn watch_inputplumber_device_events(signal: Arc<ReconSignal>) {
                     None => break,
                 }
             }
+        }
+    }
+}
+
+// ── Post-resume capability repair (P1-1b) ────────────────────────
+//
+// The Dec 28, 2026 suspend soak found the pad's back paddles and
+// QuickAccess buttons dead after the FIRST resume of a boot, on all
+// 50 cycles: the composite's Capabilities dropped 25 -> 20 and the
+// five capability-map targets (LeftPaddle1, RightPaddle1,
+// QuickAccess, QuickAccess2, Keyboard) never returned. Root cause
+// (InputPlumber 0.86.1 source, composite_device/mod.rs): the map
+// targets are inserted into the capability set only in
+// CompositeDevice::new, but remove_source_device purges every
+// capability no surviving source natively provides — and mapped
+// targets are native to no source. On resume the xpad source dies
+// ENODEV (USB reset re-enumerates it), its removal purges the five,
+// and its re-add never restores them. The source devices themselves
+// (kernel, udev, D-Bus) are all present after resume; only the
+// composite's advertised capability set is wrong, and with it every
+// consumer that enumerates capabilities (Tongs' own bind picker
+// included).
+//
+// The repair: snapshot the capability union when logind announces
+// sleep, and after the wake announcement, if any snapshotted
+// capability is durably missing, rebuild the composite (Stop +
+// Manager rediscovery — both permitted to this user by
+// InputPlumber's shipped polkit rules, no prompt; verified on
+// device Dec 28, 2026: capabilities returned 20 -> 25 and the
+// auto-managed composite survived ManageAllDevices being set back
+// to false). The reconciler then re-applies profile + PASS to the
+// fresh composite, which starts at InputPlumber's defaults.
+
+/// Blocking post-resume check + repair. Runs on a worker thread
+/// (spawn_blocking): every InputPlumber call here is a busctl
+/// subprocess and the rebuild polls with sleeps.
+fn resume_capability_repair(
+    snapshot: std::collections::BTreeSet<String>,
+    signal: Arc<ReconSignal>,
+) {
+    let ip = InputPlumber::new();
+    // Let the resume settle first: the xpad source has to die and
+    // be re-added (that re-add is what makes the loss final) before
+    // a capability read means anything.
+    std::thread::sleep(Duration::from_secs(3));
+    let mut missing: Vec<String> = Vec::new();
+    let mut stable_missing_polls = 0u32;
+    for _ in 0..15 {
+        let now = ip.all_capabilities();
+        if now.is_empty() {
+            // InputPlumber (or the composite) is not back yet; that
+            // is the reconciler's waiting state, not this repair's.
+            stable_missing_polls = 0;
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        missing = tongs::inputplumber::missing_capabilities(&snapshot, &now);
+        if missing.is_empty() {
+            eprintln!(
+                "tongs: resume repair: all {} pre-sleep capabilities present \
+                 after resume; no rebuild needed",
+                snapshot.len()
+            );
+            return;
+        }
+        stable_missing_polls += 1;
+        if stable_missing_polls >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    if missing.is_empty() {
+        eprintln!("tongs: resume repair: no capabilities readable after resume; skipping");
+        return;
+    }
+    eprintln!(
+        "tongs: resume repair: capabilities lost across resume: {}; \
+         rebuilding composite device(s)",
+        missing.join(", ")
+    );
+    let devices = match ip.composite_devices() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("tongs: resume repair: cannot list composite devices: {e}");
+            return;
+        }
+    };
+    for d in &devices {
+        match ip.rebuild_composite_device(d) {
+            Ok(new_path) => {
+                eprintln!("tongs: resume repair: rebuilt {d} as {new_path}");
+            }
+            Err(e) => {
+                eprintln!("tongs: resume repair: rebuild of {d} failed: {e}");
+            }
+        }
+    }
+    // The fresh composite starts at NONE + "Default"; wake the
+    // reconciler so profile + PASS land immediately.
+    signal.bump();
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_secs(2));
+        let now = ip.all_capabilities();
+        let still = tongs::inputplumber::missing_capabilities(&snapshot, &now);
+        if !now.is_empty() && still.is_empty() {
+            eprintln!(
+                "tongs: resume repair: verified: all {} pre-sleep capabilities \
+                 restored after rebuild",
+                snapshot.len()
+            );
+            return;
+        }
+    }
+    let now = ip.all_capabilities();
+    eprintln!(
+        "tongs: resume repair: WARNING: after rebuild, still missing: {}",
+        tongs::inputplumber::missing_capabilities(&snapshot, &now).join(", ")
+    );
+}
+
+/// Watch logind's PrepareForSleep: snapshot composite capabilities
+/// when sleep starts, repair them when the system wakes. The
+/// signal is broadcast on the system bus and needs no privilege to
+/// receive.
+async fn watch_sleep_resume(signal: Arc<ReconSignal>) {
+    use futures_lite::StreamExt as _;
+    let conn = match zbus::Connection::system().await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tongs: resume repair: cannot connect to system bus: {e}");
+            return;
+        }
+    };
+    let rule = match zbus::MatchRule::builder()
+        .sender("org.freedesktop.login1")
+        .and_then(|b| b.interface("org.freedesktop.login1.Manager"))
+        .and_then(|b| b.member("PrepareForSleep"))
+    {
+        Ok(b) => b.build(),
+        Err(e) => {
+            eprintln!("tongs: resume repair: bad match rule: {e}");
+            return;
+        }
+    };
+    let mut stream = match zbus::MessageStream::for_match_rule(rule, &conn, Some(16)).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("tongs: resume repair: cannot subscribe to PrepareForSleep: {e}");
+            return;
+        }
+    };
+    let snapshot: Arc<Mutex<std::collections::BTreeSet<String>>> =
+        Arc::new(Mutex::new(std::collections::BTreeSet::new()));
+    while let Some(msg) = stream.next().await {
+        let Ok(m) = msg else { continue };
+        let Ok((starting,)) = m.body().deserialize::<(bool,)>() else {
+            continue;
+        };
+        if starting {
+            let snap = snapshot.clone();
+            tokio::task::spawn_blocking(move || {
+                let caps = InputPlumber::new().all_capabilities();
+                if let Ok(mut s) = snap.lock() {
+                    *s = caps.clone();
+                }
+                eprintln!(
+                    "tongs: resume repair: system going to sleep; snapshotted \
+                     {} composite capabilities",
+                    caps.len()
+                );
+            });
+        } else {
+            let snap = match snapshot.lock() {
+                Ok(s) => s.clone(),
+                Err(_) => continue,
+            };
+            if snap.is_empty() {
+                continue;
+            }
+            let sig = signal.clone();
+            tokio::task::spawn_blocking(move || resume_capability_repair(snap, sig));
         }
     }
 }
@@ -1681,7 +1899,67 @@ fn watchdog() -> anyhow::Result<()> {
 
 // ── Entry points ─────────────────────────────────────────────────
 
+/// Apply the recorded hardware preferences at daemon start
+/// (spec 9.4): the charge limit (user's [hardware] choice, else
+/// the device profile default — 80 percent on every current
+/// profile) and the fan curve when the user picked a preset.
+/// The ASUS charge threshold is not guaranteed to survive a
+/// reboot, so the desired values live in tongs.toml and are
+/// re-applied here, never assumed. The sysfs files are
+/// root-only until the image's niello-hw-perms.service lands;
+/// that service runs at boot and the daemon at login, with no
+/// ordering guarantee between them, so this retries quietly
+/// for a few minutes and logs the final outcome either way.
+fn apply_hardware_prefs_at_start() {
+    let table = load_overrides();
+    let dev = detect_current();
+    let charge = table
+        .hardware_charge_limit()
+        .unwrap_or(dev.charge_limit_default_pct);
+    let fan = table.hardware_fan_curve().and_then(FanCurve::preset);
+    let mut backend = PowerStationBackend::new();
+    let mut charge_done = false;
+    let mut fan_done = fan.is_none();
+    for attempt in 0..15 {
+        if !charge_done {
+            match backend.set_charge_limit_pct(charge) {
+                Ok(()) => {
+                    charge_done = true;
+                    eprintln!(
+                        "tongs: hardware: charge limit {charge}% applied at start (read-back verified)"
+                    );
+                }
+                Err(e) => {
+                    if attempt == 14 {
+                        eprintln!("tongs: hardware: charge limit {charge}% NOT applied: {e}");
+                    }
+                }
+            }
+        }
+        if !fan_done {
+            if let Some(curve) = &fan {
+                match backend.set_fan_curve(curve) {
+                    Ok(()) => {
+                        fan_done = true;
+                        eprintln!("tongs: hardware: fan curve applied at start (read-back verified)");
+                    }
+                    Err(e) => {
+                        if attempt == 14 {
+                            eprintln!("tongs: hardware: fan curve NOT applied: {e}");
+                        }
+                    }
+                }
+            }
+        }
+        if charge_done && fan_done {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(20));
+    }
+}
+
 async fn run_daemon() -> anyhow::Result<()> {
+    std::thread::spawn(apply_hardware_prefs_at_start);
     let shared = Arc::new(Mutex::new(Shared {
         mode: Mode::Shell,
         tdp_profile_name: "performance".to_string(),
@@ -1694,6 +1972,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         osk_auto_show: load_overrides().osk_auto_show(),
         osk_gen: 0,
         layer: 0,
+        game_dualsense: false,
         l3_hold: XHold::default(),
     }));
     let core_shared = shared.clone();
@@ -1792,7 +2071,8 @@ async fn run_daemon() -> anyhow::Result<()> {
         let recon_sig = recon_signal.clone();
         std::thread::spawn(move || reconcile_loop(recon_shared, recon_sig));
     }
-    tokio::spawn(watch_inputplumber_device_events(recon_signal));
+    tokio::spawn(watch_inputplumber_device_events(recon_signal.clone()));
+    tokio::spawn(watch_sleep_resume(recon_signal));
     std::future::pending::<()>().await;
     Ok(())
 }
@@ -2044,6 +2324,10 @@ fn run_hw(cmd: HwCmd) -> anyhow::Result<()> {
             println!("on_ac={}", st.on_ac);
             println!("battery_pct={:?}", st.battery_pct);
             println!("charge_limit_pct={:?}", st.charge_limit_pct);
+            match &st.fan {
+                Some(f) => println!("fan_rpm={:?}", f.rpm),
+                None => println!("fan_rpm=unavailable"),
+            }
             Ok(())
         }
         HwCmd::SetTdp { profile } => {
@@ -2075,12 +2359,90 @@ fn run_hw(cmd: HwCmd) -> anyhow::Result<()> {
             if !(60..=100).contains(&pct) {
                 anyhow::bail!("charge limit must be 60..=100");
             }
+            // Record the desired value first: the daemon
+            // re-applies it at every start (the ASUS threshold
+            // is not guaranteed to survive a reboot), so the
+            // preference must exist even when today's apply
+            // cannot land (root-only sysfs, image-pending
+            // permissions).
+            persist_hardware_pref("charge_limit", &pct.to_string())?;
+            println!("charge limit recorded: {pct}% (applies at daemon start)");
             let mut backend = PowerStationBackend::new();
-            backend.set_charge_limit_pct(pct)?;
-            println!("charge limit set: {pct}%");
+            match backend.set_charge_limit_pct(pct) {
+                Ok(()) => {
+                    println!("charge limit set: {pct}% (read-back verified)");
+                    Ok(())
+                }
+                Err(e) => {
+                    println!("charge limit NOT applied now: {e}");
+                    Err(e)
+                }
+            }
+        }
+        HwCmd::Fan => {
+            let mut backend = PowerStationBackend::new();
+            let st = backend.get_power_state()?;
+            match &st.fan {
+                Some(f) => {
+                    println!(
+                        "fan_rpm={}",
+                        f.rpm
+                            .iter()
+                            .map(|r| r.map(|v| v.to_string()).unwrap_or_else(|| "-1".into()))
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    );
+                    println!("fan_curve_enable={:?}", f.curve_enable);
+                    match &f.curve {
+                        Some(c) => {
+                            for (i, p) in c.points.iter().enumerate() {
+                                println!("fan_curve_point{}={}C:{}%", i + 1, p.temp_c, p.pwm_pct);
+                            }
+                        }
+                        None => println!("fan_curve=unavailable"),
+                    }
+                }
+                None => println!("fan=unavailable"),
+            }
             Ok(())
         }
+        HwCmd::SetFanCurve { preset } => {
+            let curve = FanCurve::preset(&preset).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown fan curve preset {preset:?}; choose one of: {}",
+                    FanCurve::PRESET_NAMES.join(", ")
+                )
+            })?;
+            persist_hardware_pref("fan_curve", &format!("\"{preset}\""))?;
+            println!("fan curve recorded: {preset} (applies at daemon start)");
+            let mut backend = PowerStationBackend::new();
+            match backend.set_fan_curve(&curve) {
+                Ok(()) => {
+                    println!("fan curve set: {preset} (read-back verified)");
+                    Ok(())
+                }
+                Err(e) => {
+                    println!("fan curve NOT applied now: {e}");
+                    Err(e)
+                }
+            }
+        }
     }
+}
+
+/// Persist one [hardware] preference into the user's
+/// tongs.toml, preserving the rest of the file (app overrides,
+/// keybind-era settings, comments) byte-for-byte outside the
+/// one line.
+fn persist_hardware_pref(key: &str, value: &str) -> anyhow::Result<()> {
+    let path = user_overrides_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let new = tongs::profile::set_hardware_value(&text, key, value);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, new)?;
+    Ok(())
 }
 
 #[tokio::main]
@@ -2173,6 +2535,19 @@ fn run_state() -> anyhow::Result<()> {
     println!("refresh_current={current}");
     println!("on_ac={}", st.on_ac);
     println!("battery_pct={}", st.battery_pct.map(|b| b.to_string()).unwrap_or_else(|| "0".into()));
+    println!("charge_limit_pct={}", st.charge_limit_pct.map(|b| b.to_string()).unwrap_or_else(|| "-1".into()));
+    // Fan RPM (asus hwmon fan1/fan2), "-1,-1" when the kernel
+    // exposes no fan device.
+    let fan_rpm = match &st.fan {
+        Some(f) => f
+            .rpm
+            .iter()
+            .map(|r| r.map(|v| v.to_string()).unwrap_or_else(|| "-1".into()))
+            .collect::<Vec<_>>()
+            .join(","),
+        None => "-1,-1".to_string(),
+    };
+    println!("fan_rpm={fan_rpm}");
     Ok(())
 }
 
@@ -2357,29 +2732,29 @@ mod tests {
     fn keys_layer_only_swaps_the_shell_profile() {
         // Base shell and game are untouched by the layer.
         assert_eq!(
-            desired_profile(Mode::Shell, 0, false),
+            desired_profile(Mode::Shell, 0, false, false),
             (InterceptMode::Pass, "niello-shell")
         );
         assert_eq!(
-            desired_profile(Mode::Game, 0, false),
+            desired_profile(Mode::Game, 0, false, false),
             (InterceptMode::Pass, "niello-game")
         );
         // Each layer index picks its shell profile, never the
         // game one, and out-of-range indices clamp to the last.
         assert_eq!(
-            desired_profile(Mode::Shell, 1, false),
+            desired_profile(Mode::Shell, 1, false, false),
             (InterceptMode::Pass, "niello-keys")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 4, false),
+            desired_profile(Mode::Shell, 4, false, false),
             (InterceptMode::Pass, "niello-keys4")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 9, false),
+            desired_profile(Mode::Shell, 9, false, false),
             (InterceptMode::Pass, "niello-keys4")
         );
         assert_eq!(
-            desired_profile(Mode::Game, 3, false),
+            desired_profile(Mode::Game, 3, false, false),
             (InterceptMode::Pass, "niello-game")
         );
     }
@@ -2391,21 +2766,34 @@ mod tests {
         // the OSK gone the same layer is desired again (spec
         // 6.7 amendment composition with spec 8.8).
         assert_eq!(
-            desired_profile(Mode::Shell, 0, true),
+            desired_profile(Mode::Shell, 0, true, false),
             (InterceptMode::Pass, "niello-osk")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, true),
+            desired_profile(Mode::Shell, 2, true, false),
             (InterceptMode::Pass, "niello-osk")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, false),
+            desired_profile(Mode::Shell, 2, false, false),
             (InterceptMode::Pass, "niello-keys2")
         );
         // Game mode ignores the OSK term entirely.
         assert_eq!(
-            desired_profile(Mode::Game, 0, true),
+            desired_profile(Mode::Game, 0, true, false),
             (InterceptMode::Pass, "niello-game")
+        );
+    }
+
+    #[test]
+    fn dualsense_only_swaps_the_game_profile() {
+        assert_eq!(
+            desired_profile(Mode::Game, 0, false, true),
+            (InterceptMode::Pass, "niello-game-dualsense")
+        );
+        // Shell mode never sees the DS5 profile, flag or not.
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, false, true),
+            (InterceptMode::Pass, "niello-shell")
         );
     }
 

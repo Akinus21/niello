@@ -186,16 +186,148 @@ pub struct PowerState {
     pub on_ac: bool,
     pub charge_limit_pct: Option<u32>,
     pub battery_pct: Option<u32>,
+    pub fan: Option<FanState>,
+}
+
+/// One fan-curve point: at `temp_c` degrees the fan runs at
+/// `pwm_pct` percent. The ASUS WMI custom-curve hwmon device
+/// (asus_custom_fan_curve) takes eight points per fan; the pwm
+/// values it exposes are percent (device read-back Dec 28, 2026:
+/// points 40°C/10, 45°C/20, 55°C/66 — a percent scale, not the
+/// 0-255 raw scale of generic hwmon pwm).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanPoint {
+    pub temp_c: u32,
+    pub pwm_pct: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanCurve {
+    pub points: [FanPoint; 8],
+}
+
+impl FanCurve {
+    /// Gentle curve: quiet at desktop temperatures, full speed
+    /// before the APU's thermal limit. The shipped default.
+    pub const BALANCED: FanCurve = FanCurve {
+        points: [
+            FanPoint { temp_c: 40, pwm_pct: 15 },
+            FanPoint { temp_c: 50, pwm_pct: 25 },
+            FanPoint { temp_c: 60, pwm_pct: 40 },
+            FanPoint { temp_c: 68, pwm_pct: 55 },
+            FanPoint { temp_c: 75, pwm_pct: 70 },
+            FanPoint { temp_c: 82, pwm_pct: 85 },
+            FanPoint { temp_c: 88, pwm_pct: 95 },
+            FanPoint { temp_c: 93, pwm_pct: 100 },
+        ],
+    };
+
+    pub const QUIET: FanCurve = FanCurve {
+        points: [
+            FanPoint { temp_c: 45, pwm_pct: 10 },
+            FanPoint { temp_c: 55, pwm_pct: 20 },
+            FanPoint { temp_c: 65, pwm_pct: 35 },
+            FanPoint { temp_c: 72, pwm_pct: 50 },
+            FanPoint { temp_c: 78, pwm_pct: 65 },
+            FanPoint { temp_c: 84, pwm_pct: 80 },
+            FanPoint { temp_c: 90, pwm_pct: 92 },
+            FanPoint { temp_c: 95, pwm_pct: 100 },
+        ],
+    };
+
+    pub const PERFORMANCE: FanCurve = FanCurve {
+        points: [
+            FanPoint { temp_c: 35, pwm_pct: 25 },
+            FanPoint { temp_c: 45, pwm_pct: 40 },
+            FanPoint { temp_c: 55, pwm_pct: 55 },
+            FanPoint { temp_c: 63, pwm_pct: 70 },
+            FanPoint { temp_c: 70, pwm_pct: 82 },
+            FanPoint { temp_c: 77, pwm_pct: 90 },
+            FanPoint { temp_c: 84, pwm_pct: 97 },
+            FanPoint { temp_c: 90, pwm_pct: 100 },
+        ],
+    };
+
+    pub fn preset(name: &str) -> Option<FanCurve> {
+        match name.to_lowercase().as_str() {
+            "balanced" => Some(Self::BALANCED),
+            "quiet" => Some(Self::QUIET),
+            "performance" => Some(Self::PERFORMANCE),
+            _ => None,
+        }
+    }
+
+    pub const PRESET_NAMES: [&str; 3] = ["quiet", "balanced", "performance"];
+
+    /// Safety bounds for any curve Tongs will write (spec 9.2:
+    /// thermals stay the firmware's and the fan curve's job —
+    /// a curve that cannot reach full speed at high temperature
+    /// is not a curve Tongs writes). Temperatures strictly
+    /// increasing, duty non-decreasing, first point cool enough
+    /// that the fan engages early, last point at 100 percent.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        for (i, p) in self.points.iter().enumerate() {
+            if !(20..=100).contains(&p.temp_c) {
+                anyhow::bail!("fan curve point {}: temp {}C outside 20..=100", i + 1, p.temp_c);
+            }
+            if p.pwm_pct > 100 {
+                anyhow::bail!("fan curve point {}: pwm {}% above 100", i + 1, p.pwm_pct);
+            }
+            if i > 0 {
+                let prev = &self.points[i - 1];
+                if p.temp_c <= prev.temp_c {
+                    anyhow::bail!("fan curve temps must strictly increase (point {})", i + 1);
+                }
+                if p.pwm_pct < prev.pwm_pct {
+                    anyhow::bail!("fan curve pwm must not decrease (point {})", i + 1);
+                }
+            }
+        }
+        if self.points[0].temp_c > 60 {
+            anyhow::bail!("fan curve first point must engage by 60C");
+        }
+        if self.points[7].pwm_pct != 100 {
+            anyhow::bail!("fan curve last point must be 100% (thermal safety floor)");
+        }
+        Ok(())
+    }
+}
+
+/// Fan state read from the ASUS hwmon devices: RPM from the
+/// `asus` device, the active custom curve from
+/// `asus_custom_fan_curve` (None when the kernel does not
+/// expose one).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FanState {
+    pub rpm: [Option<u32>; 2],
+    pub curve: Option<FanCurve>,
+    /// pwm1_enable on the custom-curve device (2 = custom
+    /// curve mode on asus-wmi).
+    pub curve_enable: Option<u32>,
 }
 
 /// The three operations Tongs needs from the hardware layer
 /// (spec 9.1): read power state, set TDP, set charge limit.
 /// Refresh switching goes through niri, not the hardware daemon.
+/// Charge limit and fan curve are daemon-independent: both are
+/// ASUS sysfs controls no daemon in the stack exposes
+/// (PowerStation 0.10.3 census, Dec 28, 2026: CPU boost/SMT and
+/// GPU TDP/clocks only — no fan, no charge), so the trait's
+/// default implementations write sysfs directly with read-back
+/// verification. The sysfs files are root-writable only; the
+/// image's niello-hw-perms.service grants the wheel group write
+/// access at boot. Until an image carrying it lands, the writes
+/// fail with a permission error that says exactly that.
 pub trait HardwareBackend: Send {
     fn name(&self) -> &'static str;
     fn get_power_state(&mut self) -> anyhow::Result<PowerState>;
     fn set_tdp_w(&mut self, watts: u32) -> anyhow::Result<()>;
-    fn set_charge_limit_pct(&mut self, pct: u32) -> anyhow::Result<()>;
+    fn set_charge_limit_pct(&mut self, pct: u32) -> anyhow::Result<()> {
+        write_charge_limit(pct)
+    }
+    fn set_fan_curve(&mut self, curve: &FanCurve) -> anyhow::Result<()> {
+        write_fan_curve(curve)
+    }
 }
 
 /// PowerStation backend (primary, spec 9.1).
@@ -317,18 +449,21 @@ impl HardwareBackend for PowerStationBackend {
         }
     }
 
-    fn set_charge_limit_pct(&mut self, _pct: u32) -> anyhow::Result<()> {
+    fn set_charge_limit_pct(&mut self, pct: u32) -> anyhow::Result<()> {
         if self.dry_run {
             return Ok(());
         }
-        // PowerStation 0.10 exposes no charge-limit interface at
-        // all (its tree is only the Performance CPU/GPU objects),
-        // and the sysfs threshold is root-writable only, so there
-        // is no path for the user-running Tongs to set this. Say
-        // so instead of failing against a vanished API.
-        anyhow::bail!(
-            "charge limit is not exposed by PowerStation 0.10 and the sysfs threshold is root-only; cannot set from Tongs"
-        )
+        // PowerStation 0.10 exposes no charge-limit interface —
+        // verified by D-Bus census Dec 28, 2026 — so this is the
+        // direct ASUS sysfs write the trait default performs.
+        write_charge_limit(pct)
+    }
+
+    fn set_fan_curve(&mut self, curve: &FanCurve) -> anyhow::Result<()> {
+        if self.dry_run {
+            return Ok(());
+        }
+        write_fan_curve(curve)
     }
 }
 
@@ -387,9 +522,10 @@ impl HardwareBackend for HhdBackend {
         )
     }
 
-    fn set_charge_limit_pct(&mut self, _pct: u32) -> anyhow::Result<()> {
-        anyhow::bail!("HHD backend: charge limit set is device-pending (M2 checklist)")
-    }
+    // set_charge_limit_pct / set_fan_curve: the trait defaults
+    // (direct ASUS sysfs). HHD is not installed on the device
+    // (M2 checklist, Dec 28, 2026) and is not needed for these
+    // two controls.
 }
 
 fn read_power_supply_state() -> PowerState {
@@ -417,7 +553,145 @@ fn read_power_supply_state() -> PowerState {
             }
         }
     }
+    st.fan = read_fan_state_in(Path::new("/sys/class/hwmon"));
     st
+}
+
+// ── Direct ASUS sysfs controls (charge limit, fan curve) ─────
+//
+// Both controls are root-writable-only sysfs files on the stock
+// image (verified Dec 28, 2026: -rw-r--r-- root root). The
+// image's niello-hw-perms.service chgrp wheel + g+w's exactly
+// these files at boot; until an image carrying it lands, writes
+// fail EPERM and the error says so. Reads are world-readable
+// and always work. Every write is verified by read-back: a
+// control is not set until it reads back set.
+
+const CHARGE_LIMIT_RANGE: std::ops::RangeInclusive<u32> = 60..=100;
+
+fn sysfs_write(path: &Path, value: &str) -> anyhow::Result<()> {
+    std::fs::write(path, value).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            anyhow::anyhow!(
+                "permission denied writing {} — the file is root-only until an image \
+                 carrying niello-hw-perms.service lands (image-pending)",
+                path.display()
+            )
+        } else {
+            anyhow::anyhow!("writing {}: {e}", path.display())
+        }
+    })
+}
+
+fn sysfs_read_u32(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// The battery directory under a power_supply root that exposes
+/// a charge threshold (the Ally's BAT0). Pure path search so it
+/// is unit-testable against a fake tree.
+fn battery_threshold_path_in(base: &Path) -> Option<std::path::PathBuf> {
+    let mut names: Vec<std::path::PathBuf> = std::fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    names.sort();
+    for p in names {
+        let cand = p.join("charge_control_end_threshold");
+        if cand.exists() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
+pub fn write_charge_limit(pct: u32) -> anyhow::Result<()> {
+    write_charge_limit_in(Path::new("/sys/class/power_supply"), pct)
+}
+
+fn write_charge_limit_in(base: &Path, pct: u32) -> anyhow::Result<()> {
+    if !CHARGE_LIMIT_RANGE.contains(&pct) {
+        anyhow::bail!("charge limit must be 60..=100 (spec 9.4), got {pct}");
+    }
+    let path = battery_threshold_path_in(base)
+        .ok_or_else(|| anyhow::anyhow!("no battery charge_control_end_threshold under {}", base.display()))?;
+    sysfs_write(&path, &pct.to_string())?;
+    match sysfs_read_u32(&path) {
+        Some(v) if v == pct => Ok(()),
+        other => anyhow::bail!(
+            "charge limit set failed: wrote {pct}, read back {other:?} from {}",
+            path.display()
+        ),
+    }
+}
+
+/// Find a hwmon device directory by its `name` file under a
+/// hwmon root (indices are not stable across boots).
+fn hwmon_by_name_in(base: &Path, name: &str) -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(base)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        if let Ok(n) = std::fs::read_to_string(d.join("name")) {
+            if n.trim() == name {
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+fn read_fan_state_in(hwmon_base: &Path) -> Option<FanState> {
+    let asus = hwmon_by_name_in(hwmon_base, "asus")?;
+    let rpm = [
+        sysfs_read_u32(&asus.join("fan1_input")),
+        sysfs_read_u32(&asus.join("fan2_input")),
+    ];
+    let (curve, curve_enable) = match hwmon_by_name_in(hwmon_base, "asus_custom_fan_curve") {
+        Some(dev) => (read_fan_curve_in(&dev, 1), sysfs_read_u32(&dev.join("pwm1_enable"))),
+        None => (None, None),
+    };
+    Some(FanState { rpm, curve, curve_enable })
+}
+
+fn read_fan_curve_in(dev: &Path, fan: u32) -> Option<FanCurve> {
+    let mut pts = [FanPoint { temp_c: 0, pwm_pct: 0 }; 8];
+    for (i, p) in pts.iter_mut().enumerate() {
+        let n = i + 1;
+        p.temp_c = sysfs_read_u32(&dev.join(format!("pwm{fan}_auto_point{n}_temp")))?;
+        p.pwm_pct = sysfs_read_u32(&dev.join(format!("pwm{fan}_auto_point{n}_pwm")))?;
+    }
+    Some(FanCurve { points: pts })
+}
+
+pub fn write_fan_curve(curve: &FanCurve) -> anyhow::Result<()> {
+    write_fan_curve_in(Path::new("/sys/class/hwmon"), curve)
+}
+
+fn write_fan_curve_in(hwmon_base: &Path, curve: &FanCurve) -> anyhow::Result<()> {
+    curve.validate()?;
+    let dev = hwmon_by_name_in(hwmon_base, "asus_custom_fan_curve").ok_or_else(|| {
+        anyhow::anyhow!("no asus_custom_fan_curve hwmon device; kernel fan-curve control absent")
+    })?;
+    // Both fans get the same curve (the Ally's two fans cool one
+    // APU in one chassis; HHD drives them identically too).
+    for fan in [1u32, 2] {
+        for (i, p) in curve.points.iter().enumerate() {
+            let n = i + 1;
+            sysfs_write(&dev.join(format!("pwm{fan}_auto_point{n}_temp")), &p.temp_c.to_string())?;
+            sysfs_write(&dev.join(format!("pwm{fan}_auto_point{n}_pwm")), &p.pwm_pct.to_string())?;
+        }
+        // 2 selects the custom curve on asus-wmi.
+        sysfs_write(&dev.join(format!("pwm{fan}_enable")), "2")?;
+    }
+    match read_fan_curve_in(&dev, 1) {
+        Some(got) if got == *curve => Ok(()),
+        other => anyhow::bail!("fan curve set failed: read-back {other:?} != requested {curve:?}"),
+    }
 }
 
 fn busctl_get_f64(bus: &str, path: &str, iface: &str, prop: &str) -> anyhow::Result<f64> {
@@ -521,6 +795,72 @@ mod tests {
         assert_eq!(parse_busctl_f64("d 25\n"), Some(25.0));
         assert_eq!(parse_busctl_f64("d 13.5"), Some(13.5));
         assert_eq!(parse_busctl_f64(""), None);
+    }
+
+    #[test]
+    fn fan_curve_presets_validate() {
+        for name in FanCurve::PRESET_NAMES {
+            let c = FanCurve::preset(name).unwrap();
+            c.validate().unwrap();
+        }
+        assert!(FanCurve::preset("ludicrous").is_none());
+    }
+
+    #[test]
+    fn fan_curve_validation_rejects_unsafe() {
+        let mut c = FanCurve::BALANCED;
+        c.points[7].pwm_pct = 90; // never reaches full speed
+        assert!(c.validate().is_err());
+        let mut c = FanCurve::BALANCED;
+        c.points[3].temp_c = c.points[2].temp_c; // not increasing
+        assert!(c.validate().is_err());
+        let mut c = FanCurve::BALANCED;
+        c.points[0].temp_c = 70; // engages too late
+        assert!(c.validate().is_err());
+    }
+
+    fn fake_sysfs() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let bat = dir.path().join("BAT0");
+        std::fs::create_dir_all(&bat).unwrap();
+        std::fs::write(bat.join("type"), "Battery\n").unwrap();
+        std::fs::write(bat.join("charge_control_end_threshold"), "100\n").unwrap();
+        let hw = dir.path().join("hwmon7");
+        std::fs::create_dir_all(&hw).unwrap();
+        std::fs::write(hw.join("name"), "asus_custom_fan_curve\n").unwrap();
+        for fan in [1, 2] {
+            std::fs::write(hw.join(format!("pwm{fan}_enable")), "2\n").unwrap();
+            for n in 1..=8 {
+                std::fs::write(hw.join(format!("pwm{fan}_auto_point{n}_temp")), "50\n").unwrap();
+                std::fs::write(hw.join(format!("pwm{fan}_auto_point{n}_pwm")), "50\n").unwrap();
+            }
+        }
+        let hw6 = dir.path().join("hwmon6");
+        std::fs::create_dir_all(&hw6).unwrap();
+        std::fs::write(hw6.join("name"), "asus\n").unwrap();
+        std::fs::write(hw6.join("fan1_input"), "2800\n").unwrap();
+        std::fs::write(hw6.join("fan2_input"), "2600\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn charge_limit_write_reads_back() {
+        let dir = fake_sysfs();
+        write_charge_limit_in(dir.path(), 80).unwrap();
+        let v = std::fs::read_to_string(dir.path().join("BAT0/charge_control_end_threshold")).unwrap();
+        assert_eq!(v.trim(), "80");
+        assert!(write_charge_limit_in(dir.path(), 40).is_err());
+        assert!(write_charge_limit_in(dir.path(), 101).is_err());
+    }
+
+    #[test]
+    fn fan_curve_write_reads_back_and_state_reads() {
+        let dir = fake_sysfs();
+        write_fan_curve_in(dir.path(), &FanCurve::QUIET).unwrap();
+        let st = read_fan_state_in(dir.path()).unwrap();
+        assert_eq!(st.rpm, [Some(2800), Some(2600)]);
+        assert_eq!(st.curve, Some(FanCurve::QUIET));
+        assert_eq!(st.curve_enable, Some(2));
     }
 
     #[test]

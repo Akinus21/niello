@@ -10,6 +10,15 @@
 height = 132
 auto_show = true
 
+# Hardware preferences (spec 9.1/9.4). Set in the USER file
+# (~/.config/niello/tongs.toml); the quick panel's charge row
+# and `tongs hw set-charge-limit` / `set-fan-curve` write them.
+#   [hardware]
+#   charge_limit = 80        # 60..100; absent = device default (80)
+#   fan_curve = "balanced"   # quiet | balanced | performance; absent = firmware curve
+# The daemon applies both at start (the ASUS charge threshold
+# is not guaranteed to survive a reboot).
+
 [apps."com.valvesoftware.Steam"]
 virtual_target = "xbox"
 

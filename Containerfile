@@ -1107,6 +1107,8 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         systemctl --global enable tongs.service tongs-watchdog.service wvkbd.service wvkbd-retheme.path; \
         cp /usr/share/niello/handheld/systemd/niello-handheld-login.service /etc/systemd/system/niello-handheld-login.service; \
         systemctl enable niello-handheld-login.service; \
+        cp /usr/share/niello/handheld/systemd/niello-hw-perms.service /etc/systemd/system/niello-hw-perms.service; \
+        systemctl enable niello-hw-perms.service; \
         mkdir -p /etc/systemd/sleep.conf.d /etc/systemd/logind.conf.d; \
         cp /usr/share/niello/handheld/sleep.conf /etc/systemd/sleep.conf.d/niello-handheld.conf; \
         cp /usr/share/niello/handheld/logind.conf /etc/systemd/logind.conf.d/niello-handheld.conf; \

@@ -108,6 +108,46 @@ pub fn parse_device_paths(busctl_output: &str) -> Vec<String> {
     out
 }
 
+/// Parse a busctl get-property reply for a string-array property
+/// (shape: `as 2 "a" "b"`), e.g. CompositeDevice Capabilities.
+pub fn parse_capabilities_reply(reply: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut rest = reply.trim();
+    // Skip the `as <count>` header.
+    if let Some(stripped) = rest.strip_prefix("as") {
+        rest = stripped.trim_start();
+        let mut parts = rest.splitn(2, char::is_whitespace);
+        let _count = parts.next();
+        rest = parts.next().unwrap_or("");
+    }
+    for token in rest.split('"') {
+        let token = token.trim();
+        if !token.is_empty() {
+            out.insert(token.to_string());
+        }
+    }
+    out
+}
+
+/// Capabilities present in `before` but missing from `after`,
+/// sorted. This is the resume-loss signature: InputPlumber 0.86.1
+/// inserts capability-map target capabilities (the Ally's
+/// LeftPaddle1/RightPaddle1/QuickAccess/QuickAccess2/Keyboard from
+/// the aly1 map) into the composite's capability set only when the
+/// composite device is CREATED, but its source-removal path purges
+/// every capability that no surviving source device natively
+/// provides — and the mapped targets are native to no source. The
+/// first source removal (the xpad source dying ENODEV when USB
+/// resets on resume) therefore wipes them, and the re-added source
+/// never restores them (Dec 28, 2026 soak: 25 capabilities on a
+/// fresh boot, 20 from the first resume onward, never returning).
+pub fn missing_capabilities(
+    before: &std::collections::BTreeSet<String>,
+    after: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    before.difference(after).cloned().collect()
+}
+
 /// Parse a busctl get-property reply for a u32 property
 /// (shape: `u 2`).
 pub fn parse_intercept_reply(reply: &str) -> Option<u32> {
@@ -335,6 +375,112 @@ impl InputPlumber {
         Ok(())
     }
 
+    /// Current Capabilities of one composite device (None when the
+    /// property cannot be read, e.g. the device vanished mid-poll).
+    pub fn get_capabilities(
+        &self,
+        device_path: &str,
+    ) -> Option<std::collections::BTreeSet<String>> {
+        let reply = self
+            .busctl(&[
+                "get-property",
+                SERVICE,
+                device_path,
+                DEVICE_IFACE,
+                "Capabilities",
+            ])
+            .ok()?;
+        let caps = parse_capabilities_reply(&reply);
+        if caps.is_empty() {
+            None
+        } else {
+            Some(caps)
+        }
+    }
+
+    /// Union of the capabilities of every composite device.
+    pub fn all_capabilities(&self) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        if let Ok(devices) = self.composite_devices() {
+            for d in &devices {
+                if let Some(caps) = self.get_capabilities(d) {
+                    out.extend(caps);
+                }
+            }
+        }
+        out
+    }
+
+    /// Stop one composite device. Polkit permits this for the
+    /// session user: InputPlumber's shipped rules grant the wheel
+    /// and inputplumber groups every org.shadowblip.Input action,
+    /// so no interactive prompt is involved (verified on device
+    /// Dec 28, 2026).
+    pub fn stop_composite_device(&self, device_path: &str) -> anyhow::Result<()> {
+        self.busctl(&["call", SERVICE, device_path, DEVICE_IFACE, "Stop"])?;
+        Ok(())
+    }
+
+    /// Set the Manager's ManageAllDevices property. Setting it
+    /// true makes the manager re-run full device discovery, which
+    /// re-creates composite devices for sources that are not
+    /// currently in use; setting it false afterwards does NOT stop
+    /// composites whose config is auto_manage (the Ally config is),
+    /// so a stop + true + false cycle is a clean composite rebuild
+    /// (verified on device Dec 28, 2026).
+    pub fn set_manage_all_devices(&self, manage: bool) -> anyhow::Result<()> {
+        self.busctl(&[
+            "set-property",
+            SERVICE,
+            MANAGER_PATH,
+            MANAGER_IFACE,
+            "ManageAllDevices",
+            "b",
+            if manage { "true" } else { "false" },
+        ])?;
+        Ok(())
+    }
+
+    /// Rebuild the composite device at `device_path`: stop it and
+    /// trigger manager rediscovery so a fresh composite is created.
+    /// A fresh composite re-inserts the capability-map target
+    /// capabilities that source removal purges (see
+    /// missing_capabilities), which no profile reload or source
+    /// re-add ever restores. Returns the path of the (first)
+    /// composite device present after the rebuild. Blocking: polls
+    /// with sleeps, so call it from a worker thread, never the
+    /// async runtime.
+    pub fn rebuild_composite_device(&self, device_path: &str) -> anyhow::Result<String> {
+        self.stop_composite_device(device_path)?;
+        // Wait for the stopped device to actually leave the tree so
+        // rediscovery cannot observe it as still in use.
+        for _ in 0..24 {
+            match self.composite_devices() {
+                Ok(devices) if devices.is_empty() => break,
+                _ => std::thread::sleep(std::time::Duration::from_millis(250)),
+            }
+        }
+        let result = (|| {
+            self.set_manage_all_devices(true)?;
+            for _ in 0..80 {
+                if let Ok(devices) = self.composite_devices() {
+                    if let Some(first) = devices.into_iter().next() {
+                        return Ok(first);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            anyhow::bail!("no composite device reappeared after rediscovery")
+        })();
+        // Always restore the flag, rebuild outcome aside: leaving
+        // ManageAllDevices on would make InputPlumber manage every
+        // input device on the system.
+        if let Err(e) = self.set_manage_all_devices(false) {
+            eprintln!("tongs: inputplumber: failed to restore ManageAllDevices=false: {e}");
+        }
+        result
+    }
+
     pub fn load_profile(&self, device_path: &str, profile_path: &str) -> anyhow::Result<()> {
         self.busctl(&[
             "call",
@@ -440,6 +586,51 @@ mod tests {
         );
         assert_eq!(parse_profile_reply("u 2"), None);
         assert_eq!(parse_profile_reply(""), None);
+    }
+
+    #[test]
+    fn parses_capabilities_reply() {
+        // Shape of `busctl get-property ... Capabilities` on 0.86.1
+        // in the post-resume degraded state (20 entries).
+        let reply = "as 3 \"Gamepad:Button:East\" \"Gamepad:Button:Guide\" \"Sync\"";
+        let caps = parse_capabilities_reply(reply);
+        assert_eq!(caps.len(), 3);
+        assert!(caps.contains("Gamepad:Button:Guide"));
+        assert!(caps.contains("Sync"));
+        assert!(parse_capabilities_reply("").is_empty());
+        assert!(parse_capabilities_reply("as 0").is_empty());
+    }
+
+    #[test]
+    fn missing_capabilities_is_the_resume_loss_signature() {
+        // Fresh boot (25) vs after first resume (20) on the Ally,
+        // Dec 28, 2026 soak: exactly the aly1 capability-map target
+        // capabilities are gone.
+        let before: std::collections::BTreeSet<String> = [
+            "Gamepad:Button:LeftPaddle1",
+            "Gamepad:Button:RightPaddle1",
+            "Gamepad:Button:QuickAccess",
+            "Gamepad:Button:QuickAccess2",
+            "Gamepad:Button:Keyboard",
+            "Gamepad:Button:South",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let after: std::collections::BTreeSet<String> =
+            ["Gamepad:Button:South"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(
+            missing_capabilities(&before, &after),
+            vec![
+                "Gamepad:Button:Keyboard".to_string(),
+                "Gamepad:Button:LeftPaddle1".to_string(),
+                "Gamepad:Button:QuickAccess".to_string(),
+                "Gamepad:Button:QuickAccess2".to_string(),
+                "Gamepad:Button:RightPaddle1".to_string(),
+            ]
+        );
+        assert!(missing_capabilities(&after, &after).is_empty());
+        assert!(missing_capabilities(&after, &before).is_empty());
     }
 
     #[test]

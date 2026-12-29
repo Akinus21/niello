@@ -1,0 +1,23 @@
+[Unit]
+Description=Niello Handheld: grant the wheel group write access to the ASUS battery/fan sysfs controls
+# Tongs (user service) owns the charge limit and the fan curve
+# (spec 9.1/9.4), but both ASUS sysfs controls are root-writable
+# only on a stock boot: /sys/class/power_supply/BAT0/
+# charge_control_end_threshold and the asus_custom_fan_curve
+# hwmon points (verified Dec 28, 2026: -rw-r--r-- root root).
+# PowerStation 0.10.3 exposes neither control over D-Bus, so
+# there is no privileged daemon to ask. This oneshot narrows
+# write access to exactly those files to the wheel group (the
+# session user is a member); nothing else under sysfs changes.
+# Sysfs is recreated at boot, so this runs at every boot;
+# suspend/resume does not recreate it and needs no re-run.
+After=local-fs.target systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do [ -e "$f" ] && chgrp wheel "$f" && chmod g+w "$f"; done; for d in /sys/class/hwmon/hwmon*; do [ -f "$d/name" ] || continue; case "$(cat "$d/name")" in asus_custom_fan_curve) for f in "$d"/pwm*_auto_point*_* "$d"/pwm*_enable; do [ -e "$f" ] && chgrp wheel "$f" && chmod g+w "$f"; done ;; asus) for f in "$d"/pwm*_enable; do [ -e "$f" ] && chgrp wheel "$f" && chmod g+w "$f"; done ;; esac; done; true'
+
+[Install]
+WantedBy=multi-user.target

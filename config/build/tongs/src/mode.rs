@@ -66,6 +66,26 @@ pub enum Action {
 
 pub const PROFILE_SHELL: &str = "niello-shell";
 pub const PROFILE_GAME: &str = "niello-game";
+/// The DualSense game profile (spec 6.2/6.8): identical
+/// one-to-one mapping to PROFILE_GAME, but the virtual target
+/// is InputPlumber's `ds5` instead of `xbox-series`. The Xbox
+/// target has no gyro axes; the DS5 target exposes a Motion
+/// Sensors evdev node (ABS_X/Y/Z accel + ABS_RX/RY/RZ gyro,
+/// verified on device Dec 28, 2026), which is what Steam Input
+/// needs for gyro aim. Selected per app via the 6.8 override
+/// table's `virtual_target = "dualsense"`; the default stays
+/// Xbox (spec 6.2 decision).
+pub const PROFILE_GAME_DUALSENSE: &str = "niello-game-dualsense";
+
+/// The game-mode profile for the focused game's virtual
+/// target choice.
+pub fn game_profile(dualsense: bool) -> &'static str {
+    if dualsense {
+        PROFILE_GAME_DUALSENSE
+    } else {
+        PROFILE_GAME
+    }
+}
 /// The OSK step-mode profile (spec 6.7 amendment): held by the
 /// reconciler while the OSK is shown and step mode is engaged,
 /// above the keys layer and the mode profile, below capture.
@@ -237,6 +257,12 @@ impl StateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_profile_follows_virtual_target() {
+        assert_eq!(game_profile(false), PROFILE_GAME);
+        assert_eq!(game_profile(true), PROFILE_GAME_DUALSENSE);
+    }
 
     fn t0() -> Instant {
         Instant::now()

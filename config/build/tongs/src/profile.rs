@@ -38,11 +38,28 @@ pub struct OskSettings {
     pub auto_show: Option<bool>,
 }
 
+/// Hardware preferences (spec 9.1/9.4): the user's chosen
+/// charge limit and fan-curve preset, in tongs.toml as
+/// `[hardware] charge_limit = 80` / `fan_curve = "balanced"`.
+/// Absent charge_limit means the device profile default
+/// (80 on every current profile); absent fan_curve means the
+/// firmware curve is left alone. The daemon applies both at
+/// startup — the ASUS threshold is not guaranteed to survive
+/// a reboot, so the desired value lives here, not only in
+/// the EC.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HardwareSettings {
+    pub charge_limit: Option<u32>,
+    pub fan_curve: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct TableFile {
     apps: BTreeMap<String, AppOverride>,
     osk: OskSettings,
+    hardware: HardwareSettings,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,6 +67,7 @@ pub struct OverrideTable {
     apps: BTreeMap<String, AppOverride>,
     osk_height: Option<u32>,
     osk_auto_show: Option<bool>,
+    hardware: HardwareSettings,
 }
 
 impl OverrideTable {
@@ -87,6 +105,12 @@ impl OverrideTable {
                 if parsed.osk.auto_show.is_some() {
                     table.osk_auto_show = parsed.osk.auto_show;
                 }
+                if parsed.hardware.charge_limit.is_some() {
+                    table.hardware.charge_limit = parsed.hardware.charge_limit;
+                }
+                if parsed.hardware.fan_curve.is_some() {
+                    table.hardware.fan_curve = parsed.hardware.fan_curve;
+                }
             }
         }
         Ok(table)
@@ -98,7 +122,18 @@ impl OverrideTable {
             apps: parsed.apps,
             osk_height: parsed.osk.height,
             osk_auto_show: parsed.osk.auto_show,
+            hardware: parsed.hardware,
         })
+    }
+
+    /// The user's chosen charge limit, when they set one.
+    pub fn hardware_charge_limit(&self) -> Option<u32> {
+        self.hardware.charge_limit
+    }
+
+    /// The user's chosen fan-curve preset name, when set.
+    pub fn hardware_fan_curve(&self) -> Option<&str> {
+        self.hardware.fan_curve.as_deref()
     }
 
     /// The pinned OSK height (spec 6.7.3): the [osk] setting
@@ -114,6 +149,53 @@ impl OverrideTable {
     pub fn osk_auto_show(&self) -> bool {
         self.osk_auto_show.unwrap_or(true)
     }
+}
+
+/// Set one `key = value` line inside the [hardware] section of
+/// a tongs.toml text, preserving everything else byte-for-byte
+/// (the user's app overrides and comments are theirs). Creates
+/// the section at the end when absent. Pure text surgery so it
+/// is unit-testable; the caller writes the result back.
+pub fn set_hardware_value(text: &str, key: &str, value: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_hardware = false;
+    let mut done = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if in_hardware && !done {
+                out.push(format!("{key} = {value}"));
+                done = true;
+            }
+            in_hardware = trimmed == "[hardware]";
+            out.push(line.to_string());
+            continue;
+        }
+        if in_hardware && !done {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim() == key {
+                    out.push(format!("{key} = {value}"));
+                    done = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+    if in_hardware && !done {
+        out.push(format!("{key} = {value}"));
+        done = true;
+    }
+    if !done {
+        if !out.is_empty() {
+            out.push(String::new());
+        }
+        out.push("[hardware]".to_string());
+        out.push(format!("{key} = {value}"));
+    }
+    let mut s = out.join("\n");
+    s.push('\n');
+    s
 }
 
 /// Shipped defaults for the spec Section 11 test app list. Kept in
@@ -175,6 +257,38 @@ pointer_sensitivity = 1.5
         assert!(!t.osk_auto_show());
         let t = OverrideTable::from_toml_str("[osk]\nauto_show = true\n").unwrap();
         assert!(t.osk_auto_show());
+    }
+
+    #[test]
+    fn hardware_settings_parse_and_merge() {
+        let t = OverrideTable::from_toml_str("[hardware]\ncharge_limit = 90\nfan_curve = \"quiet\"\n").unwrap();
+        assert_eq!(t.hardware_charge_limit(), Some(90));
+        assert_eq!(t.hardware_fan_curve(), Some("quiet"));
+        let t = OverrideTable::from_toml_str("").unwrap();
+        assert_eq!(t.hardware_charge_limit(), None);
+        assert_eq!(t.hardware_fan_curve(), None);
+    }
+
+    #[test]
+    fn set_hardware_value_creates_and_updates() {
+        // Creates the section in an empty file.
+        let s = set_hardware_value("", "charge_limit", "80");
+        let t = OverrideTable::from_toml_str(&s).unwrap();
+        assert_eq!(t.hardware_charge_limit(), Some(80));
+        // Updates in place, preserving other content.
+        let orig = "# mine\n[apps.\"a.b\"]\nforce_game = true\n\n[hardware]\ncharge_limit = 80\nfan_curve = \"quiet\"\n";
+        let s = set_hardware_value(orig, "charge_limit", "100");
+        assert!(s.contains("force_game = true"));
+        assert!(s.contains("fan_curve = \"quiet\""));
+        let t = OverrideTable::from_toml_str(&s).unwrap();
+        assert_eq!(t.hardware_charge_limit(), Some(100));
+        // Inserts a new key into an existing section, before the
+        // next section starts.
+        let orig = "[hardware]\ncharge_limit = 80\n\n[osk]\nheight = 132\n";
+        let s = set_hardware_value(orig, "fan_curve", "\"balanced\"");
+        let t = OverrideTable::from_toml_str(&s).unwrap();
+        assert_eq!(t.hardware_fan_curve(), Some("balanced"));
+        assert_eq!(t.osk_height(), 132);
     }
 
     #[test]

@@ -1,0 +1,20 @@
+# Niello Handheld game profile, DualSense target (spec 6.2/6.8).
+# Identical one-to-one mapping to niello-game, but the virtual
+# target is InputPlumber's `ds5`: the Xbox target exposes no
+# gyro axes, while the DS5 target creates a "Motion Sensors"
+# evdev node carrying ABS_X/Y/Z (accel) and ABS_RX/RY/RZ (gyro)
+# fed by the Ally composite's bmi323-imu IIO source — verified
+# on device Dec 28, 2026 (virtual DualSense + Motion Sensors
+# node, ABS caps 0-5, PROP accelerometer). Steam Input sees
+# gyro through this target; that is what per-game gyro aim
+# needs. Selected per app by the spec 6.8 override
+# `virtual_target = "dualsense"` in tongs.toml; the default
+# game profile stays xbox-series (spec 6.2 decision: widest
+# Proton acceptance).
+version: 1
+kind: DeviceProfile
+name: niello-game-dualsense
+description: Niello Handheld game passthrough (pad to virtual DualSense pad, gyro-capable)
+target_devices:
+  - ds5
+mapping: []

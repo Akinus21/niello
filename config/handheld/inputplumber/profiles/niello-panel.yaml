@@ -1,0 +1,212 @@
+# Niello Handheld panel profile for InputPlumber (audit gap 11,
+# Dec 29, 2026). Identical to niello-shell.yaml EXCEPT the
+# right trigger: while one of the handheld plugin's panels
+# holds the shell's focus, Tongs swaps this profile in (the
+# plugin service reports panel open/close over D-Bus), and RT
+# sends Enter — activating the item under the panel's grid
+# cursor, exactly what A does — instead of a mouse Left click
+# at the pointer's resting position. The audit found the
+# stale-pointer click to be the highest-risk RT collision in
+# the shell: in a panel, "RT = confirm" habit fired a click
+# wherever the right stick last left the pointer, not on the
+# highlighted item. Every other mapping (Guide/QuickAccess
+# D-Bus events, D-pad focus keys, left stick arrows, right
+# stick mouse, LT right click, LB/RB) is the shell profile's,
+# unchanged, so pointer and stick behaviour in a panel is
+# otherwise identical. Keep the two files in lockstep: any
+# shell-profile mapping change lands here too, with only the
+# Right Trigger mapping differing.
+#
+version: 1
+kind: DeviceProfile
+name: niello-panel
+description: Niello Handheld panel navigation (shell profile with RT as Enter while a panel holds focus)
+target_devices:
+  - keyboard
+  - mouse
+mapping:
+  # Guide and Quick Access go to DBus for Tongs (the reclaim path)
+  - name: Guide
+    source_event:
+      gamepad:
+        button: Guide
+    target_events:
+      - dbus: ui_guide
+  - name: Quick Access
+    source_event:
+      gamepad:
+        button: QuickAccess
+    target_events:
+      - dbus: ui_quick
+
+  # D-pad to pad-only function keys, bound in handheld.kdl to niri
+  # focus cycling (F13 left, F14 right, F15 up, F16 down). Plain
+  # arrows stay free for apps and for the left stick; niri binds on
+  # arrows would steal them. With RB held (Meta+Shift, below) the
+  # same keys move instead of focusing.
+  - name: D-Up
+    source_event:
+      gamepad:
+        button: DPadUp
+    target_events:
+      - keyboard: KeyF15
+  - name: D-Down
+    source_event:
+      gamepad:
+        button: DPadDown
+    target_events:
+      - keyboard: KeyF16
+  - name: D-Left
+    source_event:
+      gamepad:
+        button: DPadLeft
+    target_events:
+      - keyboard: KeyF13
+  - name: D-Right
+    source_event:
+      gamepad:
+        button: DPadRight
+    target_events:
+      - keyboard: KeyF14
+
+  # Left stick to arrow keys
+  - name: Stick Left
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: left
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyLeft
+  - name: Stick Right
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: right
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyRight
+  - name: Stick Up
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: up
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyUp
+  - name: Stick Down
+    source_event:
+      gamepad:
+        axis:
+          name: LeftStick
+          direction: down
+          deadzone: 0.3
+    target_events:
+      - keyboard: KeyDown
+
+  # Right stick is the pointer
+  - name: Joystick Mouse
+    source_event:
+      gamepad:
+        axis:
+          name: RightStick
+    target_events:
+      - mouse:
+          motion:
+            speed_pps: 800
+
+  # Buttons: A confirms, B backs out, Y moves focus. X and View
+  # are DBus actions handled by Tongs: X is ui_action, a
+  # Backspace tap (in OSK mode a hold repeats; X never toggles
+  # the OSK — spec 6.7 amendment, Q5); View is ui_osk, the OSK
+  # toggle. InputPlumber has no long-press concept, so the
+  # split cannot live in this profile.
+  - name: A Button
+    source_event:
+      gamepad:
+        button: South
+    target_events:
+      - keyboard: KeyEnter
+  - name: B Button
+    source_event:
+      gamepad:
+        button: East
+    target_events:
+      - keyboard: KeyEsc
+  - name: X Button
+    source_event:
+      gamepad:
+        button: West
+    target_events:
+      - dbus: ui_action
+  - name: Y Button
+    source_event:
+      gamepad:
+        button: North
+    target_events:
+      - keyboard: KeyTab
+  - name: Menu
+    source_event:
+      gamepad:
+        button: Start
+    target_events:
+      - keyboard: KeyEsc
+  - name: Select
+    source_event:
+      gamepad:
+        button: Select
+    target_events:
+      - dbus: ui_osk
+
+  # Triggers click; LB scrolls down, stick click scrolls up
+  # The one deliberate difference from niello-shell: RT is
+  # Enter here, not the mouse's Left button (see the header).
+  - name: Right Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: RightTrigger
+          deadzone: 0.2
+    target_events:
+      - keyboard: KeyEnter
+  - name: Left Trigger
+    source_event:
+      gamepad:
+        trigger:
+          name: LeftTrigger
+          deadzone: 0.2
+    target_events:
+      - mouse:
+          button: Right
+  # RB is the move modifier: it holds Meta+Shift, so D-pad focus
+  # keys (F13-F16) become niri move binds while it is held. Whether
+  # InputPlumber presses/releases ALL keyboard targets of a
+  # multi-target mapping together is UNVERIFIED (Dec 22, 2026);
+  # on-device verification is owed. Wheel-up moved to the
+  # right-stick click so scrolling keeps both directions.
+  - name: RB
+    source_event:
+      gamepad:
+        button: RightBumper
+    target_events:
+      - keyboard: KeyLeftMeta
+      - keyboard: KeyLeftShift
+  - name: LB
+    source_event:
+      gamepad:
+        button: LeftBumper
+    target_events:
+      - mouse:
+          wheel:
+            direction: down
+  - name: R3
+    source_event:
+      gamepad:
+        button: RightStick
+    target_events:
+      - mouse:
+          wheel:
+            direction: up

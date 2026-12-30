@@ -90,6 +90,17 @@ pub fn game_profile(dualsense: bool) -> &'static str {
 /// reconciler while the OSK is shown and step mode is engaged,
 /// above the keys layer and the mode profile, below capture.
 pub const PROFILE_OSK: &str = "niello-osk";
+/// The panel profile (audit gap 11, Dec 29, 2026): identical
+/// to the base shell profile except the right trigger sends
+/// Enter instead of a mouse Left click. Held by the
+/// reconciler while one of the handheld plugin's panels holds
+/// the shell's focus (the plugin service reports panel
+/// open/close over D-Bus; see SetPanelOpen in main.rs), so in
+/// a panel RT activates the item under the grid cursor —
+/// exactly what A/Enter does — instead of clicking wherever
+/// the pointer happens to be resting. Precedence in shell
+/// mode: below capture and the OSK, above the keys layer.
+pub const PROFILE_PANEL: &str = "niello-panel";
 /// The keys layers (spec 8.8, Dec 28, 2026): extra shell-mode
 /// profiles whose buttons are the desktop shortcut grid (Iron
 /// layer, window layer, system layer, more layer). A layer is

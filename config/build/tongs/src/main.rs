@@ -1209,6 +1209,14 @@ struct Shared {
     /// Same XHold machinery as L3. Fed by ui_guide
     /// presses/releases.
     guide_hold: XHold,
+    /// Name of the handheld-plugin panel currently holding
+    /// the shell's focus ("" when none). Set over D-Bus by
+    /// the plugin service as panels open and close
+    /// (SetPanelOpen); while non-empty in shell mode the
+    /// reconciler holds the panel profile (PROFILE_PANEL),
+    /// where RT is Enter instead of a mouse click (audit
+    /// gap 11). Cleared on game entry, like the keys layer.
+    panel: String,
     /// App id of the currently focused window, if any (the
     /// per-game panel's "current game" source).
     focused_app: Option<String>,
@@ -1328,13 +1336,18 @@ impl DaemonCore {
                     // machine's current mode is the source of truth
                     // for the (intercept, profile) pair, with the
                     // keys layer choosing the shell profile.
-                    let (layer, osk_active, game_dualsense) = self
+                    let (layer, osk_active, panel_open, game_dualsense) = self
                         .shared
                         .lock()
-                        .map(|s| (s.layer, s.osk.step_active, s.game_dualsense))
-                        .unwrap_or((0, false, false));
-                    let (mode, profile_name) =
-                        desired_profile(self.sm.mode(), layer, osk_active, game_dualsense);
+                        .map(|s| (s.layer, s.osk.step_active, !s.panel.is_empty(), s.game_dualsense))
+                        .unwrap_or((0, false, false, false));
+                    let (mode, profile_name) = desired_profile(
+                        self.sm.mode(),
+                        layer,
+                        osk_active,
+                        panel_open,
+                        game_dualsense,
+                    );
                     let profile = profile_path(profile_name);
                     match self.ip.apply_mode(mode, &profile) {
                         Ok(0) => {
@@ -1573,23 +1586,29 @@ fn desired_for_mode(mode: Mode) -> (InterceptMode, &'static str) {
     }
 }
 
-/// Desired profile with the keys layer (spec 8.8) and the OSK
-/// step-mode profile (spec 6.7 amendment) applied. Precedence
-/// inside shell mode: osk (while shown and step mode engaged)
-/// above the keys layer above the base shell profile; the layer
-/// index itself is untouched by an OSK show, so hiding the OSK
-/// restores exactly the profile that was desired before. Game
-/// mode ignores both (and clears the layer).
+/// Desired profile with the keys layer (spec 8.8), the OSK
+/// step-mode profile (spec 6.7 amendment) and the panel
+/// profile (audit gap 11) applied. Precedence inside shell
+/// mode: osk (while shown and step mode engaged) above the
+/// panel profile (while a handheld panel holds focus) above
+/// the keys layer above the base shell profile; the layer
+/// index itself is untouched by an OSK show or a panel open,
+/// so closing either restores exactly the profile that was
+/// desired before. Game mode ignores all three (and clears
+/// the layer and the panel state).
 fn desired_profile(
     mode: Mode,
     layer: u8,
     osk_active: bool,
+    panel_open: bool,
     game_dualsense: bool,
 ) -> (InterceptMode, &'static str) {
     match mode {
         Mode::Shell => {
             if osk_active {
                 (InterceptMode::Pass, tongs::mode::PROFILE_OSK)
+            } else if panel_open {
+                (InterceptMode::Pass, tongs::mode::PROFILE_PANEL)
             } else {
                 (InterceptMode::Pass, tongs::mode::layer_profile(layer))
             }
@@ -1683,6 +1702,21 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
             .lock()
             .map(|s| s.osk.step_active)
             .unwrap_or(false);
+        // Panel focus (audit gap 11): below the OSK, above the
+        // keys layer. Set by the plugin service over D-Bus as
+        // panels open/close; cleared on game entry like the
+        // layer, so a panel left open over a game launch can
+        // never hold the panel profile into game mode.
+        let panel_open = match shared.lock() {
+            Ok(mut sh) => {
+                if mode == Mode::Game && !sh.panel.is_empty() {
+                    sh.panel.clear();
+                    eprintln!("tongs: panel state: cleared on game entry");
+                }
+                !sh.panel.is_empty()
+            }
+            Err(_) => false,
+        };
         let game_dualsense = shared
             .lock()
             .map(|s| s.game_dualsense)
@@ -1695,7 +1729,7 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
                 .to_string_lossy()
                 .into_owned();
         } else {
-            let (w, name) = desired_profile(mode, layer, osk_active, game_dualsense);
+            let (w, name) = desired_profile(mode, layer, osk_active, panel_open, game_dualsense);
             want = w;
             profile_name = name;
             profile = profile_path(name);
@@ -2134,6 +2168,60 @@ impl TongsService {
         osk_toggle(&self.shared, &self.recon);
     }
 
+    /// Name of the handheld-plugin panel currently holding
+    /// the shell's focus ("" when none); the `tongs state`
+    /// panel= line and the verification read-back.
+    fn panel(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.panel.clone())
+            .unwrap_or_default()
+    }
+
+    /// Panel focus state (audit gap 11), driven by the
+    /// handheld plugin's service as its panels open and
+    /// close. While a panel is held in shell mode the
+    /// reconciler swaps the pad to the panel profile, where
+    /// RT is Enter (activate the highlighted item) instead
+    /// of a mouse click at the pointer's resting place.
+    /// A close only clears the state when it names the panel
+    /// currently held (or names none), so an open/close race
+    /// between two panels cannot clear the wrong one; the
+    /// plugin service also asserts the cleared state once at
+    /// startup, and game entry clears it in the reconciler.
+    fn set_panel_open(&self, name: String, open: bool) {
+        let changed = match self.shared.lock() {
+            Ok(mut sh) => {
+                if open {
+                    if sh.panel != name {
+                        sh.panel = name.clone();
+                        true
+                    } else {
+                        false
+                    }
+                } else if sh.panel == name || name.is_empty() {
+                    if sh.panel.is_empty() {
+                        false
+                    } else {
+                        sh.panel.clear();
+                        true
+                    }
+                } else {
+                    false
+                }
+            }
+            Err(_) => false,
+        };
+        if changed {
+            eprintln!(
+                "tongs: panel state: {} {}",
+                if open { "open" } else { "closed" },
+                name
+            );
+            self.recon.bump();
+        }
+    }
+
     /// Verification hook for OSK step mode (spec 6.7 amendment)
     /// and the keys layers (spec 8.8): feed one pad event
     /// (ui_action, ui_osk_*, ui_l3, ui_layer, ui_layer_next,
@@ -2368,6 +2456,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         game_dualsense: false,
         l3_hold: XHold::default(),
         guide_hold: XHold::default(),
+        panel: String::new(),
         focused_app: None,
         game_tdp: None,
     }));
@@ -3149,6 +3238,10 @@ fn run_state() -> anyhow::Result<()> {
     // alone instead of flapping to Base.
     println!("layer={}", get_num("LayerIndex").map(|n| n.to_string()).unwrap_or_default());
     println!("layer_name={}", get("Layer").unwrap_or_default());
+    // Panel focus state (audit gap 11): the handheld panel
+    // Tongs currently holds the panel profile for, "" when
+    // none. Empty also when the daemon is not answering.
+    println!("panel={}", get("Panel").unwrap_or_default());
     println!("device={}", dev.id);
     // The profile is derived from the wattage the hardware
     // actually reports, never from a name set earlier: the panel
@@ -3487,29 +3580,29 @@ mod tests {
     fn keys_layer_only_swaps_the_shell_profile() {
         // Base shell and game are untouched by the layer.
         assert_eq!(
-            desired_profile(Mode::Shell, 0, false, false),
+            desired_profile(Mode::Shell, 0, false, false, false),
             (InterceptMode::Pass, "niello-shell")
         );
         assert_eq!(
-            desired_profile(Mode::Game, 0, false, false),
+            desired_profile(Mode::Game, 0, false, false, false),
             (InterceptMode::Pass, "niello-game")
         );
         // Each layer index picks its shell profile, never the
         // game one, and out-of-range indices clamp to the last.
         assert_eq!(
-            desired_profile(Mode::Shell, 1, false, false),
+            desired_profile(Mode::Shell, 1, false, false, false),
             (InterceptMode::Pass, "niello-keys")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 4, false, false),
+            desired_profile(Mode::Shell, 4, false, false, false),
             (InterceptMode::Pass, "niello-keys4")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 9, false, false),
+            desired_profile(Mode::Shell, 9, false, false, false),
             (InterceptMode::Pass, "niello-keys4")
         );
         assert_eq!(
-            desired_profile(Mode::Game, 3, false, false),
+            desired_profile(Mode::Game, 3, false, false, false),
             (InterceptMode::Pass, "niello-game")
         );
     }
@@ -3521,20 +3614,44 @@ mod tests {
         // the OSK gone the same layer is desired again (spec
         // 6.7 amendment composition with spec 8.8).
         assert_eq!(
-            desired_profile(Mode::Shell, 0, true, false),
+            desired_profile(Mode::Shell, 0, true, false, false),
             (InterceptMode::Pass, "niello-osk")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, true, false),
+            desired_profile(Mode::Shell, 2, true, false, false),
             (InterceptMode::Pass, "niello-osk")
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, false, false),
+            desired_profile(Mode::Shell, 2, false, false, false),
             (InterceptMode::Pass, "niello-keys2")
         );
         // Game mode ignores the OSK term entirely.
         assert_eq!(
-            desired_profile(Mode::Game, 0, true, false),
+            desired_profile(Mode::Game, 0, true, false, false),
+            (InterceptMode::Pass, "niello-game")
+        );
+    }
+
+    #[test]
+    fn panel_profile_sits_between_osk_and_layer() {
+        // While a handheld panel holds focus the panel profile
+        // wins over any keys layer (audit gap 11); the OSK
+        // still wins over the panel, and game mode ignores
+        // the panel state entirely.
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, false, true, false),
+            (InterceptMode::Pass, "niello-panel")
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 2, false, true, false),
+            (InterceptMode::Pass, "niello-panel")
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 2, true, true, false),
+            (InterceptMode::Pass, "niello-osk")
+        );
+        assert_eq!(
+            desired_profile(Mode::Game, 0, false, true, false),
             (InterceptMode::Pass, "niello-game")
         );
     }
@@ -3542,12 +3659,12 @@ mod tests {
     #[test]
     fn dualsense_only_swaps_the_game_profile() {
         assert_eq!(
-            desired_profile(Mode::Game, 0, false, true),
+            desired_profile(Mode::Game, 0, false, false, true),
             (InterceptMode::Pass, "niello-game-dualsense")
         );
         // Shell mode never sees the DS5 profile, flag or not.
         assert_eq!(
-            desired_profile(Mode::Shell, 0, false, true),
+            desired_profile(Mode::Shell, 0, false, false, true),
             (InterceptMode::Pass, "niello-shell")
         );
     }

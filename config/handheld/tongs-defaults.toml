@@ -44,8 +44,59 @@ auto_show = true
 #   overlay = "fps"          # off | fps | full (MangoHud level)
 #   fps_limit = 40           # 0 = off; MangoHud + gamescope wrapper
 
+# Per-app pad profiles (proposal Dec 29, 2026). [profiles]
+# declares each shipped scheme's class and display label;
+# profile = on an [apps] entry associates the scheme with
+# the app — the resolution ladder's shipped rung. His own
+# associations live in his tongs.toml and win over these.
+#   class: generic | tuned | game
+[profiles."niello-shell"]
+class = "generic"
+label = "Generic Desktop"
+
+[profiles."niello-keys"]
+class = "tuned"
+label = "Iron"
+
+[profiles."niello-keys2"]
+class = "tuned"
+label = "Windows"
+
+[profiles."niello-keys3"]
+class = "tuned"
+label = "System"
+
+[profiles."niello-keys4"]
+class = "tuned"
+label = "More"
+
+[profiles."niello-game"]
+class = "game"
+label = "Passthrough"
+
+[profiles."niello-game-dualsense"]
+class = "game"
+label = "Passthrough (DualSense)"
+
 [apps."com.valvesoftware.Steam"]
 virtual_target = "xbox"
+profile = "niello-game"
+
+[apps."org.blueak.iron"]
+profile = "niello-keys"
 
 [apps."gamescope"]
 force_game = true
+profile = "niello-game"
+
+[apps."org.libretro.RetroArch"]
+profile = "niello-game"
+
+[apps."org.es_de.EmulationStation-DE"]
+profile = "niello-game"
+
+[apps."com.moonlight_stream.Moonlight"]
+profile = "niello-game"
+
+[apps."io.github.streetpea.Chiaki4deck"]
+profile = "niello-game"

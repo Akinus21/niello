@@ -84,6 +84,17 @@ pub struct AppOverride {
     pub force_game: bool,
     /// Treat as a shell app even if it looks like a game.
     pub force_shell: bool,
+    /// Associated pad profile (per-app profiles proposal,
+    /// Dec 29, 2026): the InputPlumber profile name this app
+    /// resolves to, written by `tongs profiles associate` (or
+    /// the switcher's "Use this profile for THIS app"). The
+    /// resolution ladder reads the user file's key at the
+    /// `yours` rung and the shipped file's at the `shipped`
+    /// rung; the layers are kept separate in OverrideTable
+    /// for exactly that attribution. Supersedes the dead
+    /// `inputplumber_profile` field below, which was parsed
+    /// for years and never consumed.
+    pub profile: Option<String>,
     /// Pointer sensitivity multiplier for shell mode in this app.
     pub pointer_sensitivity: Option<f32>,
     /// InputPlumber profile name to load when this app is focused.
@@ -283,10 +294,26 @@ pub struct HardwareSettings {
     pub fan_curve: Option<String>,
 }
 
+/// Profile metadata (per-app profiles proposal, Section 8):
+/// what a pad profile IS, declared in tongs.toml as
+/// `[profiles."<name>"] class = "game"|"tuned"|"generic"` and
+/// `label = "Generic Desktop"`. The bindings themselves live
+/// in the InputPlumber YAML of the same name; this table
+/// carries only what the YAML cannot: the class (which
+/// decides the pad's nature when the profile wins
+/// resolution) and a display label.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProfileMeta {
+    pub class: Option<String>,
+    pub label: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct TableFile {
     apps: BTreeMap<String, AppOverride>,
+    profiles: BTreeMap<String, ProfileMeta>,
     osk: OskSettings,
     hardware: HardwareSettings,
     perf: PerfSettings,
@@ -295,6 +322,15 @@ struct TableFile {
 #[derive(Debug, Clone, Default)]
 pub struct OverrideTable {
     apps: BTreeMap<String, AppOverride>,
+    /// The user file's app entries, unmerged: the resolution
+    /// ladder attributes associations per layer (his entry =
+    /// `yours`, the shipped file's = `shipped`), which the
+    /// merged map cannot express.
+    user_apps: BTreeMap<String, AppOverride>,
+    /// The shipped file's app entries, unmerged (see above).
+    shipped_apps: BTreeMap<String, AppOverride>,
+    /// Profile metadata, merged (user wins per profile name).
+    profiles_meta: BTreeMap<String, ProfileMeta>,
     osk_height: Option<u32>,
     osk_auto_show: Option<bool>,
     hardware: HardwareSettings,
@@ -329,16 +365,90 @@ impl OverrideTable {
         self.apps.is_empty()
     }
 
+    /// The user file's own entry for an app (unmerged).
+    pub fn user_entry(&self, app_id: &str) -> Option<&AppOverride> {
+        self.user_apps.get(app_id)
+    }
+
+    /// The shipped file's own entry for an app (unmerged).
+    pub fn shipped_entry(&self, app_id: &str) -> Option<&AppOverride> {
+        self.shipped_apps.get(app_id)
+    }
+
+    /// His association for an app: the `profile =` key of the
+    /// user file's entry, when the entry carries one. An entry
+    /// without the key (a per-game TDP row, say) does NOT
+    /// shadow a shipped association — association is per-key,
+    /// so an unrelated write in his file can never silently
+    /// kill a factory association.
+    pub fn user_association(&self, app_id: &str) -> Option<&str> {
+        self.user_apps
+            .get(app_id)
+            .and_then(|e| e.profile.as_deref())
+    }
+
+    /// The shipped file's association for an app.
+    pub fn shipped_association(&self, app_id: &str) -> Option<&str> {
+        self.shipped_apps
+            .get(app_id)
+            .and_then(|e| e.profile.as_deref())
+    }
+
+    /// Every association in force, merged: (app_id, profile,
+    /// is_his). His entry wins per app; a shipped association
+    /// for an app he has an unrelated entry for still shows
+    /// (per-key semantics, see user_association).
+    pub fn associations(&self) -> Vec<(String, String, bool)> {
+        let mut out: Vec<(String, String, bool)> = Vec::new();
+        let mut seen: std::collections::BTreeSet<String> = Default::default();
+        for (app, e) in &self.user_apps {
+            if let Some(p) = &e.profile {
+                out.push((app.clone(), p.clone(), true));
+                seen.insert(app.clone());
+            }
+        }
+        for (app, e) in &self.shipped_apps {
+            if seen.contains(app) {
+                continue;
+            }
+            if let Some(p) = &e.profile {
+                out.push((app.clone(), p.clone(), false));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Declared metadata for one profile, when any layer
+    /// declares it (user wins per name — the merge in load()).
+    pub fn profile_meta(&self, name: &str) -> Option<&ProfileMeta> {
+        self.profiles_meta.get(name)
+    }
+
+    /// All declared profile metadata (name order).
+    pub fn profiles_meta(&self) -> &BTreeMap<String, ProfileMeta> {
+        &self.profiles_meta
+    }
+
     /// Load the shipped defaults, then merge a user file over them
     /// (user entries replace shipped entries per app-id; the
     /// user's [osk] height replaces the shipped one).
     pub fn load(shipped: Option<&Path>, user: Option<&Path>) -> anyhow::Result<Self> {
         let mut table = OverrideTable::default();
-        for path in [shipped, user].into_iter().flatten() {
+        for (is_user, path) in [(false, shipped), (true, user)] {
+            let Some(path) = path else { continue };
             if path.exists() {
                 let text = std::fs::read_to_string(path)?;
                 let parsed: TableFile = toml::from_str(&text)?;
+                for (k, v) in parsed.profiles {
+                    table.profiles_meta.insert(k, v);
+                }
                 for (k, v) in parsed.apps {
+                    if is_user {
+                        table.user_apps.insert(k.clone(), v.clone());
+                    } else {
+                        table.shipped_apps.insert(k.clone(), v.clone());
+                    }
                     table.apps.insert(k, v);
                 }
                 if parsed.osk.height.is_some() {
@@ -367,11 +477,14 @@ impl OverrideTable {
     pub fn from_toml_str(text: &str) -> anyhow::Result<Self> {
         let parsed: TableFile = toml::from_str(text)?;
         Ok(OverrideTable {
+            user_apps: parsed.apps.clone(),
             apps: parsed.apps,
+            profiles_meta: parsed.profiles,
             osk_height: parsed.osk.height,
             osk_auto_show: parsed.osk.auto_show,
             hardware: parsed.hardware,
             perf: parsed.perf,
+            ..Default::default()
         })
     }
 
@@ -485,11 +598,56 @@ pub fn set_app_value(text: &str, app_id: &str, key: &str, value: Option<&str>) -
 /// sync with config/handheld/tongs-defaults.toml in the niello repo;
 /// this constant is the fallback when the file is missing.
 pub const SHIPPED_DEFAULTS_TOML: &str = r#"
+[profiles."niello-shell"]
+class = "generic"
+label = "Generic Desktop"
+
+[profiles."niello-keys"]
+class = "tuned"
+label = "Iron"
+
+[profiles."niello-keys2"]
+class = "tuned"
+label = "Windows"
+
+[profiles."niello-keys3"]
+class = "tuned"
+label = "System"
+
+[profiles."niello-keys4"]
+class = "tuned"
+label = "More"
+
+[profiles."niello-game"]
+class = "game"
+label = "Passthrough"
+
+[profiles."niello-game-dualsense"]
+class = "game"
+label = "Passthrough (DualSense)"
+
 [apps."com.valvesoftware.Steam"]
 virtual_target = "xbox"
+profile = "niello-game"
+
+[apps."org.blueak.iron"]
+profile = "niello-keys"
 
 [apps."gamescope"]
 force_game = true
+profile = "niello-game"
+
+[apps."org.libretro.RetroArch"]
+profile = "niello-game"
+
+[apps."org.es_de.EmulationStation-DE"]
+profile = "niello-game"
+
+[apps."com.moonlight_stream.Moonlight"]
+profile = "niello-game"
+
+[apps."io.github.streetpea.Chiaki4deck"]
+profile = "niello-game"
 "#;
 
 #[cfg(test)]
@@ -655,6 +813,54 @@ pointer_sensitivity = 1.5
         );
         // No override anywhere: nothing.
         assert_eq!(plan_tdp_transition(None, None, Some(15)), TdpPlan::default());
+    }
+
+    #[test]
+    fn associations_are_layered_and_per_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = dir.path().join("shipped.toml");
+        let user = dir.path().join("user.toml");
+        std::fs::write(
+            &shipped,
+            "[apps.\"org.blueak.iron\"]\nprofile = \"niello-keys\"\n\n[apps.\"com.valvesoftware.Steam\"]\nprofile = \"niello-game\"\nvirtual_target = \"xbox\"\n\n[profiles.\"niello-keys\"]\nclass = \"tuned\"\nlabel = \"Iron\"\n",
+        )
+        .unwrap();
+        // His file has an unrelated entry for Iron (no profile
+        // key) and his own association for a game.
+        std::fs::write(
+            &user,
+            "[apps.\"org.blueak.iron\"]\ntdp = 17\n\n[apps.\"my.game\"]\nprofile = \"my-scheme\"\n",
+        )
+        .unwrap();
+        let t = OverrideTable::load(Some(&shipped), Some(&user)).unwrap();
+        // Per-key: his Iron entry carries no profile key, so
+        // the shipped association still applies.
+        assert_eq!(t.user_association("org.blueak.iron"), None);
+        assert_eq!(t.shipped_association("org.blueak.iron"), Some("niello-keys"));
+        assert_eq!(t.user_association("my.game"), Some("my-scheme"));
+        // Metadata merged.
+        let meta = t.profile_meta("niello-keys").unwrap();
+        assert_eq!(meta.class.as_deref(), Some("tuned"));
+        assert_eq!(meta.label.as_deref(), Some("Iron"));
+        // Merged association listing attributes correctly.
+        let assoc = t.associations();
+        assert!(assoc.contains(&("my.game".into(), "my-scheme".into(), true)));
+        assert!(assoc.contains(&("org.blueak.iron".into(), "niello-keys".into(), false)));
+        assert!(assoc.contains(&("com.valvesoftware.Steam".into(), "niello-game".into(), false)));
+        // His association wins over a shipped one for the same app.
+        std::fs::write(&user, "[apps.\"org.blueak.iron\"]\nprofile = \"mine\"\n").unwrap();
+        let t = OverrideTable::load(Some(&shipped), Some(&user)).unwrap();
+        assert_eq!(t.user_association("org.blueak.iron"), Some("mine"));
+        let assoc = t.associations();
+        assert!(assoc.contains(&("org.blueak.iron".into(), "mine".into(), true)));
+        assert_eq!(assoc.iter().filter(|(a, _, _)| a == "org.blueak.iron").count(), 1);
+    }
+
+    #[test]
+    fn profile_key_parses_on_app_entries() {
+        let t = OverrideTable::from_toml_str("[apps.\"a.b\"]\nprofile = \"niello-keys\"\n").unwrap();
+        assert_eq!(t.lookup("a.b").unwrap().profile.as_deref(), Some("niello-keys"));
+        assert_eq!(t.user_association("a.b"), Some("niello-keys"));
     }
 
     #[test]

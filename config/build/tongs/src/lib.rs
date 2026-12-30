@@ -12,4 +12,6 @@ pub mod osk;
 pub mod perf;
 pub mod pin;
 pub mod profile;
+pub mod resolve;
+pub mod store;
 pub mod vpointer;

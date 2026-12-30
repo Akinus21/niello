@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::{Parser, Subcommand};
-use tongs::classify::{classify_with_context, Class, WindowInfo};
+use tongs::classify::WindowInfo;
 use tongs::hardware::{
     detect_current, FanCurve, HardwareBackend, PowerStationBackend, TdpProfile,
 };
@@ -25,6 +25,7 @@ use tongs::niri::{FocusHistory, NiriClient, NiriEvent, NiriWindow, NiriWorkspace
 use tongs::osk::{Dir, Effect, OskFocus, OskState, Shot};
 use tongs::pin::{AttemptOutcome, AttemptState, PinVerifier};
 use tongs::profile::OverrideTable;
+use tongs::resolve::{ProfileClass, Resolution, Why};
 
 const SHIPPED_OVERRIDES: &str = "/usr/share/niello/handheld/tongs-defaults.toml";
 
@@ -104,6 +105,79 @@ enum Cmd {
     Library {
         #[command(subcommand)]
         cmd: LibraryCmd,
+    },
+    /// Per-app pad profiles (proposal Dec 29, 2026): the
+    /// profile store — list, copy, create, delete, rename,
+    /// and the app associations the resolution ladder reads.
+    /// The switcher plugin and the Billet editor both drive
+    /// the store through these verbs; the daemon stays the
+    /// authority that applies it.
+    Profiles {
+        #[command(subcommand)]
+        cmd: ProfilesCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfilesCmd {
+    /// List every profile in the store (tab-separated rows
+    /// for the surfaces): name, class, label, origin
+    /// (shipped | user | modified), internal flag.
+    List,
+    /// Show one profile: name, class, label, origin, files,
+    /// and the apps associated with it.
+    Show { name: String },
+    /// Copy a profile (the source's effective scheme becomes
+    /// your copy of the destination; the source is never
+    /// modified — copy-on-write).
+    Copy { src: String, dst: String },
+    /// Create a blank profile (every control unbound).
+    Create { name: String },
+    /// Delete YOUR copy of a profile: a shipped profile of
+    /// the same name becomes effective again (the factory
+    /// restore). Refuses while associations point at it
+    /// unless --force, which clears those associations too.
+    Delete {
+        name: String,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Rename a profile: your copy of the new name is made
+    /// from the effective old scheme, your old copy is
+    /// removed, and associations are rewritten (shipped
+    /// associations get user-layer entries to the new name).
+    Rename { old: String, new: String },
+    /// List associations (tab-separated): app_id, profile,
+    /// source (yours | shipped).
+    Associations,
+    /// Associate a profile with an app ("Use this profile
+    /// for THIS app"): writes profile = into your tongs.toml;
+    /// the daemon applies it to the focused window at once
+    /// and to every future focus of the app.
+    Associate { app_id: String, profile: String },
+    /// Remove your association for an app ("Stop using a
+    /// profile for this app"): the ladder falls through to
+    /// the shipped association, detection, or Generic.
+    Unassociate { app_id: String },
+    /// Print the resolution for an app id (key=value): what
+    /// the ladder would pick for it right now.
+    Resolve { app_id: String },
+    /// "Switch now": hold a profile for the currently
+    /// focused app as a temporary override (dies when a
+    /// different app takes focus). An empty name clears it.
+    SwitchNow {
+        /// Profile name; omit to clear the override.
+        profile: Option<String>,
+    },
+    /// Create a profile for an app: a copy of the profile
+    /// the app currently resolves to, associated with the
+    /// app immediately (proposal 5.2, action 3). The default
+    /// name is a slug of the app id; the switcher passes a
+    /// display-derived name with --name.
+    CreateForApp {
+        app_id: String,
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
@@ -299,6 +373,91 @@ fn layer_osd_text(layer: u8) -> String {
 /// the bar drops the layer segment in game mode anyway.
 fn announce_layer(layer: u8) {
     let text = layer_osd_text(layer);
+    noctalia_msg(&["osd-show", "layers", &text]);
+}
+
+/// The per-app profile resolution in force for the focused
+/// window (proposal Dec 29, 2026): what the ladder picked,
+/// its class, which rung fired, and the display label. The
+/// reconciler reads `profile` as the shell-mode base and
+/// `game_profile` in game mode; the D-Bus service and
+/// `tongs state` read the rest for the indicator surfaces.
+#[derive(Clone, Debug)]
+struct ResolvedState {
+    /// App id this resolution belongs to ("" when no window
+    /// is focused).
+    app_id: String,
+    /// The InputPlumber profile in force in shell mode.
+    profile: String,
+    /// The profile held in game mode: for the passthrough
+    /// pair this follows the focused game's virtual-target
+    /// choice; any other game-class profile is held verbatim.
+    game_profile: String,
+    class: ProfileClass,
+    why: Why,
+    label: String,
+}
+
+impl Default for ResolvedState {
+    fn default() -> Self {
+        Self {
+            app_id: String::new(),
+            profile: tongs::resolve::GENERIC_PROFILE.to_string(),
+            game_profile: tongs::resolve::GAME_PROFILE.to_string(),
+            class: ProfileClass::Generic,
+            why: Why::Fallback,
+            label: "Generic Desktop".to_string(),
+        }
+    }
+}
+
+impl ResolvedState {
+    fn from_resolution(res: &Resolution, app_id: Option<String>, dualsense: bool) -> Self {
+        // The passthrough pair is one logical profile whose
+        // concrete file follows the game's virtual target;
+        // any other game-class profile (a remapped scheme,
+        // decision 9) is held exactly as resolved.
+        let game_profile = if res.profile == tongs::resolve::GAME_PROFILE
+            || res.profile == tongs::resolve::GAME_PROFILE_DUALSENSE
+        {
+            if dualsense {
+                tongs::resolve::GAME_PROFILE_DUALSENSE.to_string()
+            } else {
+                tongs::resolve::GAME_PROFILE.to_string()
+            }
+        } else {
+            res.profile.clone()
+        };
+        Self {
+            app_id: app_id.unwrap_or_default(),
+            profile: res.profile.clone(),
+            game_profile,
+            class: res.class,
+            why: res.why,
+            label: res.label.clone(),
+        }
+    }
+
+    /// Identity for toast de-duplication: the toast fires
+    /// when this changes and then settles, not on every
+    /// focus event.
+    fn toast_key(&self) -> String {
+        format!("{}|{}|{}", self.app_id, self.profile, self.why.name())
+    }
+}
+
+/// Text of the resolution toast: the profile's name AND why
+/// it is in force, in Gabriel's words (proposal 5.1/6.1).
+/// Pure so the wording is unit-testable.
+fn resolution_osd_text(res: &ResolvedState) -> String {
+    format!("{} — {}", res.label, res.why.phrase())
+}
+
+/// Fire the resolution toast on the same OSD kind as the
+/// layer toast (the "layers" custom kind in the shipped
+/// [osd] config).
+fn announce_resolution(res: &ResolvedState) {
+    let text = resolution_osd_text(res);
     noctalia_msg(&["osd-show", "layers", &text]);
 }
 
@@ -933,13 +1092,23 @@ fn handle_guide_event(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, va
 /// One ui_layer / ui_layer_next event (spec 8.8): ui_layer
 /// leaves the keys layers entirely (the keys profiles' L3),
 /// ui_layer_next advances one layer and wraps past the last
-/// back to base (the keys profiles' Menu). The reconciler
-/// performs the actual profile swap; this only moves the
-/// index, bumps it, and fires the layer-change toast. Returns
-/// true when the event was one of the two (consumed), whether
-/// or not it changed anything. Used by the InputPlumber
-/// watcher and by the OskEvent D-Bus verification hook, so the
-/// layer path can be exercised without a physical pad.
+/// back to base (the keys profiles' Menu). Since the per-app
+/// profiles rebase (Dec 29, 2026), ui_layer_next at layer 0
+/// ENTERS the excursion stack at layer 1: a tuned profile
+/// sitting at base (Iron, say) binds Menu to ui_layer_next,
+/// and that press must go somewhere — before the rebase the
+/// stack was only reachable from niello-shell's L3 hold, and
+/// a base profile that was not niello-shell had no way in.
+/// (When the base IS niello-keys, layer 1 is the same scheme;
+/// the press is spent, the next one advances — the stack's
+/// profiles are fixed, only the base became per-app.)
+/// The reconciler performs the actual profile swap; this
+/// only moves the index, bumps it, and fires the layer-change
+/// toast. Returns true when the event was one of the two
+/// (consumed), whether or not it changed anything. Used by
+/// the InputPlumber watcher and by the OskEvent D-Bus
+/// verification hook, so the layer path can be exercised
+/// without a physical pad.
 fn handle_layer_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
@@ -951,15 +1120,21 @@ fn handle_layer_event(
     }
     if value >= 0.5 {
         let changed_to = match shared.lock() {
-            Ok(mut sh) if sh.mode == Mode::Shell && sh.layer != 0 => {
-                sh.layer = if event == "ui_layer" {
-                    0
+            Ok(mut sh) if sh.mode == Mode::Shell => {
+                if event == "ui_layer" {
+                    if sh.layer == 0 {
+                        None
+                    } else {
+                        sh.layer = 0;
+                        Some(sh.layer)
+                    }
                 } else if sh.layer >= tongs::mode::MAX_LAYER {
-                    0
+                    sh.layer = 0;
+                    Some(sh.layer)
                 } else {
-                    sh.layer + 1
-                };
-                Some(sh.layer)
+                    sh.layer += 1;
+                    Some(sh.layer)
+                }
             }
             _ => None,
         };
@@ -1226,6 +1401,26 @@ struct Shared {
     /// semantics are defined at plan_tdp_transition in
     /// profile.rs.
     game_tdp: Option<tongs::profile::ActiveGameTdp>,
+    /// The per-app profile resolution in force (proposal
+    /// Dec 29, 2026): written by DaemonCore on every focus
+    /// change and by store-driven re-resolutions; read by
+    /// the reconciler (the profile pair), the D-Bus service
+    /// and `tongs state` (the indicator fields).
+    resolved: ResolvedState,
+    /// "Switch now" temporary override (proposal 5.2,
+    /// decision 3): (app_id, profile) held until a DIFFERENT
+    /// app takes focus. Runtime state only — never written
+    /// to disk; set through the D-Bus SwitchNow method.
+    temp_override: Option<(String, String)>,
+    /// Profile-store generation: bumped by DaemonCore when
+    /// it observes the store change on disk (profile files
+    /// or tongs.toml). Surfaces poll it to know when to
+    /// re-read the store.
+    store_gen: u64,
+    /// Set by the D-Bus service when a runtime request (a
+    /// switch-now, an override clear) needs the core thread
+    /// to re-resolve the current focus against the store.
+    reresolve: bool,
 }
 
 struct DaemonCore {
@@ -1241,19 +1436,155 @@ struct DaemonCore {
     /// CLI while the daemon runs, so focus changes re-load
     /// when the mtime moves.
     overrides_mtime: Option<SystemTime>,
+    /// mtime of the user's profiles directory when last
+    /// observed; profile-file writes (Billet, the CLI) bump
+    /// the directory mtime, which is how the daemon notices
+    /// the store changed without watching every file.
+    profiles_mtime: Option<SystemTime>,
     shared: Arc<Mutex<Shared>>,
+    /// The reconciler wake-up signal: set_resolution bumps
+    /// it so a profile change applies immediately, not on
+    /// the reconciler's next periodic pass.
+    signal: Arc<ReconSignal>,
+    /// The last real focus (window + game-target flag), kept
+    /// so a store change can re-resolve the CURRENT window
+    /// without waiting for the next focus event.
+    last_focus: Option<(WindowInfo, bool)>,
+    /// A resolution toast waiting out its debounce: the
+    /// resolution and the moment it settled. Fired by
+    /// periodic() once the focus has been stable a moment,
+    /// so alt-tabbing through windows does not toast each
+    /// one (proposal 6.1).
+    pending_toast: Option<(ResolvedState, Instant)>,
+    /// toast_key() of the last toast actually fired.
+    last_toasted: String,
 }
 
 impl DaemonCore {
     /// Reload the override table when the user file changed
-    /// since the load (per-game panel / CLI writes).
-    fn maybe_reload_overrides(&mut self) {
+    /// since the load (per-game panel / CLI writes). Also
+    /// watches the user profiles directory: a changed mtime
+    /// there means profile files were written. Returns true
+    /// when anything was reloaded.
+    fn maybe_reload_overrides(&mut self) -> bool {
+        let mut changed = false;
         let mtime = std::fs::metadata(user_overrides_path())
             .and_then(|m| m.modified())
             .ok();
         if mtime != self.overrides_mtime {
             self.overrides = load_overrides();
             self.overrides_mtime = mtime;
+            changed = true;
+        }
+        let pmtime = std::fs::metadata(tongs::binds::user_profiles_dir())
+            .and_then(|m| m.modified())
+            .ok();
+        if pmtime != self.profiles_mtime {
+            self.profiles_mtime = pmtime;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Record a fresh resolution: feed the mode machine from
+    /// the class (the state machine still owns mode; the
+    /// ladder only decides WHICH profile each mode holds),
+    /// store the resolution for the reconciler and the
+    /// indicator surfaces, log the transition, and arm the
+    /// debounced toast. Returns the state-machine actions.
+    fn set_resolution(
+        &mut self,
+        res: &Resolution,
+        app_id: Option<String>,
+        dualsense: bool,
+    ) -> Vec<Action> {
+        let event = match res.class {
+            ProfileClass::Game => Event::FocusGame,
+            _ => Event::FocusShell,
+        };
+        let actions = self.sm.handle(event, Instant::now());
+        let state = ResolvedState::from_resolution(res, app_id, dualsense);
+        let changed = {
+            let mut sh = match self.shared.lock() {
+                Ok(s) => s,
+                Err(_) => return actions,
+            };
+            let changed = sh.resolved.profile != state.profile
+                || sh.resolved.game_profile != state.game_profile
+                || sh.resolved.app_id != state.app_id;
+            if changed {
+                eprintln!(
+                    "tongs: profile: {} -> {} ({}, {}) for {}",
+                    sh.resolved.profile,
+                    state.profile,
+                    state.class.name(),
+                    state.why.name(),
+                    if state.app_id.is_empty() {
+                        "<none>"
+                    } else {
+                        &state.app_id
+                    },
+                );
+            }
+            sh.resolved = state.clone();
+            changed
+        };
+        if changed {
+            self.pending_toast = Some((state, Instant::now()));
+            self.signal.bump();
+        }
+        actions
+    }
+
+    /// Re-resolve the last focused window against the
+    /// current store (a store write or a switch-now landed).
+    /// TDP is deliberately NOT re-planned here: watts follow
+    /// focus changes, not store edits.
+    fn reresolve_current(&mut self) {
+        let Some((win, dualsense)) = self.last_focus.clone() else {
+            return;
+        };
+        let temp = self
+            .shared
+            .lock()
+            .ok()
+            .and_then(|s| s.temp_override.clone());
+        let temp_ref = temp.as_ref().map(|(a, p)| (a.as_str(), p.as_str()));
+        let on_games = win.workspace.eq_ignore_ascii_case("games");
+        if let Some(res) = tongs::resolve::resolve(&win, &self.overrides, on_games, temp_ref) {
+            let actions = self.set_resolution(&res, Some(win.app_id.clone()), dualsense);
+            self.apply(actions);
+        }
+    }
+
+    /// The 200 ms tick's housekeeping (the run loop calls
+    /// this whenever the niri socket times out): store
+    /// reloads, runtime re-resolve requests, and the
+    /// debounced resolution toast.
+    fn periodic(&mut self) {
+        if self.maybe_reload_overrides() {
+            if let Ok(mut sh) = self.shared.lock() {
+                sh.store_gen += 1;
+            }
+            self.reresolve_current();
+        }
+        let want_reresolve = self
+            .shared
+            .lock()
+            .map(|mut s| std::mem::take(&mut s.reresolve))
+            .unwrap_or(false);
+        if want_reresolve {
+            self.reresolve_current();
+        }
+        if let Some((state, since)) = &self.pending_toast {
+            if since.elapsed() >= Duration::from_millis(600) {
+                let state = state.clone();
+                self.pending_toast = None;
+                if state.toast_key() != self.last_toasted {
+                    self.last_toasted = state.toast_key();
+                    announce_resolution(&state);
+                }
+            }
         }
     }
 
@@ -1336,19 +1667,36 @@ impl DaemonCore {
                     // machine's current mode is the source of truth
                     // for the (intercept, profile) pair, with the
                     // keys layer choosing the shell profile.
-                    let (layer, osk_active, panel_open, game_dualsense) = self
+                    let (layer, osk_active, panel_open, base, game) = self
                         .shared
                         .lock()
-                        .map(|s| (s.layer, s.osk.step_active, !s.panel.is_empty(), s.game_dualsense))
-                        .unwrap_or((0, false, false, false));
+                        .map(|s| {
+                            (
+                                s.layer,
+                                s.osk.step_active,
+                                !s.panel.is_empty(),
+                                s.resolved.profile.clone(),
+                                s.resolved.game_profile.clone(),
+                            )
+                        })
+                        .unwrap_or_else(|_| {
+                            (
+                                0,
+                                false,
+                                false,
+                                tongs::resolve::GENERIC_PROFILE.to_string(),
+                                tongs::resolve::GAME_PROFILE.to_string(),
+                            )
+                        });
                     let (mode, profile_name) = desired_profile(
                         self.sm.mode(),
                         layer,
                         osk_active,
                         panel_open,
-                        game_dualsense,
+                        &base,
+                        &game,
                     );
-                    let profile = profile_path(profile_name);
+                    let profile = profile_path(&profile_name);
                     match self.ip.apply_mode(mode, &profile) {
                         Ok(0) => {
                             eprintln!(
@@ -1393,7 +1741,6 @@ impl DaemonCore {
         self.maybe_reload_overrides();
         match id {
             Some(wid) => {
-                self.history.record_focus(wid);
                 if let Some(w) = self.windows.get(&wid).cloned() {
                     let ws_name = w
                         .workspace_id
@@ -1401,42 +1748,79 @@ impl DaemonCore {
                         .and_then(|ws| ws.name.clone())
                         .unwrap_or_default();
                     let info: WindowInfo = w.to_window_info(&ws_name);
-                    let class = classify_with_context(
-                        &info,
-                        &self.overrides,
-                        ws_name.eq_ignore_ascii_case("games"),
-                    );
+                    // Dialog transparency (proposal decision
+                    // 11): portal and auth surfaces inherit the
+                    // summoning app's profile. They are not
+                    // recorded in focus history (a dialog
+                    // closing must refocus the app, not the
+                    // dialog) and they never move the
+                    // resolution: the current one simply stays
+                    // in force.
+                    if tongs::resolve::is_transparent(&info.app_id) {
+                        return;
+                    }
+                    self.history.record_focus(wid);
+                    // The temporary override dies when a
+                    // DIFFERENT app takes focus (decision 3).
+                    if let Ok(mut sh) = self.shared.lock() {
+                        let stale = matches!(
+                            &sh.temp_override,
+                            Some((app, _)) if *app != info.app_id
+                        );
+                        if stale {
+                            sh.temp_override = None;
+                            eprintln!(
+                                "tongs: profile: temporary override dropped (focus moved)"
+                            );
+                        }
+                    }
+                    let temp = self
+                        .shared
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.temp_override.clone());
+                    let temp_ref = temp.as_ref().map(|(a, p)| (a.as_str(), p.as_str()));
                     // Per-app virtual target (spec 6.8): a game
                     // whose override asks for the DualSense
                     // target gets the DS5 profile (gyro axes);
                     // everything else keeps the Xbox target.
-                    // Shell focus clears the flag so a stale
-                    // choice never greets the next game.
-                    let dualsense = class == Class::Game
-                        && self
-                            .overrides
-                            .lookup(&info.app_id)
-                            .and_then(|o| o.virtual_target.as_deref())
-                            == Some("dualsense");
+                    let dualsense = self
+                        .overrides
+                        .lookup(&info.app_id)
+                        .and_then(|o| o.virtual_target.as_deref())
+                        == Some("dualsense");
+                    // The resolution ladder (proposal 4.2):
+                    // temporary override > his association >
+                    // shipped association > game detection >
+                    // Generic Desktop.
+                    let Some(res) = tongs::resolve::resolve(
+                        &info,
+                        &self.overrides,
+                        ws_name.eq_ignore_ascii_case("games"),
+                        temp_ref,
+                    ) else {
+                        return;
+                    };
+                    let class = res.class;
                     if let Ok(mut sh) = self.shared.lock() {
-                        if sh.game_dualsense != dualsense {
-                            sh.game_dualsense = dualsense;
+                        let ds_flag = class == ProfileClass::Game && dualsense;
+                        if sh.game_dualsense != ds_flag {
+                            sh.game_dualsense = ds_flag;
                             eprintln!(
                                 "tongs: game virtual target: {}",
-                                if dualsense { "dualsense (ds5)" } else { "xbox" }
+                                if ds_flag { "dualsense (ds5)" } else { "xbox" }
                             );
                         }
-                    }
-                    // Focused app + per-game TDP (spec 6.8,
-                    // audit row 5): resolve the override's TDP
-                    // against the device profile and AC state;
-                    // an unavailable profile (turbo-ac on
-                    // battery) is skipped with a log, leaving
-                    // the global state in place.
-                    if let Ok(mut sh) = self.shared.lock() {
                         sh.focused_app = Some(info.app_id.clone());
                     }
-                    let want_tdp: Option<(String, u32)> = if class == Class::Game {
+                    self.last_focus = Some((info.clone(), dualsense));
+                    // Per-game TDP (spec 6.8, audit row 5):
+                    // resolve the override's TDP against the
+                    // device profile and AC state; an
+                    // unavailable profile (turbo-ac on battery)
+                    // is skipped with a log, leaving the
+                    // global state in place.
+                    let want_tdp: Option<(String, u32)> = if class == ProfileClass::Game {
                         self.overrides
                             .lookup(&info.app_id)
                             .and_then(|o| o.tdp.clone())
@@ -1464,18 +1848,23 @@ impl DaemonCore {
                     self.apply_tdp_focus(
                         want_tdp.as_ref().map(|(a, w)| (a.as_str(), *w)),
                     );
-                    let ev = match class {
-                        Class::Game => Event::FocusGame,
-                        Class::App => Event::FocusShell,
-                    };
-                    let acts = self.sm.handle(ev, now);
+                    let acts = self.set_resolution(&res, Some(info.app_id.clone()), dualsense);
                     self.apply(acts);
                 }
             }
             None => {
                 if let Ok(mut sh) = self.shared.lock() {
                     sh.focused_app = None;
+                    // No window focused: the resolution falls
+                    // back to Generic Desktop (the desktop
+                    // itself is the generic surface). The
+                    // temporary override is kept — it is
+                    // scoped to its app and dies when a
+                    // different app takes focus, not on an
+                    // empty focus.
+                    sh.resolved = ResolvedState::default();
                 }
+                self.last_focus = None;
                 self.apply_tdp_focus(None);
                 let acts = self.sm.handle(Event::FocusShell, now);
                 self.apply(acts);
@@ -1504,7 +1893,6 @@ impl DaemonCore {
         let mut reader = niri;
         let mut line = String::new();
         loop {
-            line.clear();
             match reader.read_line(&mut line) {
                 Ok(0) => break,
                 Ok(_) => {
@@ -1544,6 +1932,27 @@ impl DaemonCore {
                             NiriEvent::Other(_) => {}
                         }
                     }
+                    // The line is consumed only once complete:
+                    // the socket has a 200 ms read timeout
+                    // (niri::event_stream), and a timeout error
+                    // can leave a partial line in the buffer —
+                    // clearing it there would corrupt the next
+                    // event. Clear here, after a full line was
+                    // processed.
+                    line.clear();
+                    let acts = self.sm.tick(Instant::now());
+                    self.apply(acts);
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    // Read timeout: the periodic tick (store
+                    // reload, re-resolve requests, toast
+                    // debounce) and the state machine's own
+                    // tick, then back to the stream. The
+                    // partial line, if any, stays buffered.
+                    self.periodic();
                     let acts = self.sm.tick(Instant::now());
                     self.apply(acts);
                 }
@@ -1586,34 +1995,45 @@ fn desired_for_mode(mode: Mode) -> (InterceptMode, &'static str) {
     }
 }
 
-/// Desired profile with the keys layer (spec 8.8), the OSK
-/// step-mode profile (spec 6.7 amendment) and the panel
+/// Desired profile with the per-app resolution as the base
+/// (proposal Dec 29, 2026), the keys layer (spec 8.8), the
+/// OSK step-mode profile (spec 6.7 amendment) and the panel
 /// profile (audit gap 11) applied. Precedence inside shell
 /// mode: osk (while shown and step mode engaged) above the
 /// panel profile (while a handheld panel holds focus) above
-/// the keys layer above the base shell profile; the layer
-/// index itself is untouched by an OSK show or a panel open,
-/// so closing either restores exactly the profile that was
-/// desired before. Game mode ignores all three (and clears
-/// the layer and the panel state).
+/// the keys layer above the RESOLVED base profile — "Base"
+/// is no longer a fixed scheme; it is whatever the ladder
+/// resolved for the focused app (Generic Desktop, a tuned
+/// scheme, an association). The layer index itself is
+/// untouched by an OSK show or a panel open, so closing
+/// either restores exactly the profile that was desired
+/// before. Game mode holds the resolved game profile (the
+/// passthrough pair modulated by the virtual-target choice,
+/// or a remapped game scheme verbatim) and ignores the rest.
 fn desired_profile(
     mode: Mode,
     layer: u8,
     osk_active: bool,
     panel_open: bool,
-    game_dualsense: bool,
-) -> (InterceptMode, &'static str) {
+    base: &str,
+    game: &str,
+) -> (InterceptMode, String) {
     match mode {
         Mode::Shell => {
             if osk_active {
-                (InterceptMode::Pass, tongs::mode::PROFILE_OSK)
+                (InterceptMode::Pass, tongs::mode::PROFILE_OSK.to_string())
             } else if panel_open {
-                (InterceptMode::Pass, tongs::mode::PROFILE_PANEL)
+                (InterceptMode::Pass, tongs::mode::PROFILE_PANEL.to_string())
+            } else if layer > 0 {
+                (
+                    InterceptMode::Pass,
+                    tongs::mode::layer_profile(layer).to_string(),
+                )
             } else {
-                (InterceptMode::Pass, tongs::mode::layer_profile(layer))
+                (InterceptMode::Pass, base.to_string())
             }
         }
-        Mode::Game => (InterceptMode::Pass, tongs::mode::game_profile(game_dualsense)),
+        Mode::Game => (InterceptMode::Pass, game.to_string()),
     }
 }
 
@@ -1717,22 +2137,27 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
             }
             Err(_) => false,
         };
-        let game_dualsense = shared
+        let (base, game) = shared
             .lock()
-            .map(|s| s.game_dualsense)
-            .unwrap_or(false);
+            .map(|s| (s.resolved.profile.clone(), s.resolved.game_profile.clone()))
+            .unwrap_or_else(|_| {
+                (
+                    tongs::resolve::GENERIC_PROFILE.to_string(),
+                    tongs::resolve::GAME_PROFILE.to_string(),
+                )
+            });
         let (want, profile_name, profile);
         if capturing {
             want = InterceptMode::Pass;
-            profile_name = tongs::binds::CAPTURE_PROFILE;
-            profile = tongs::binds::user_profile_path(profile_name)
+            profile_name = tongs::binds::CAPTURE_PROFILE.to_string();
+            profile = tongs::binds::user_profile_path(&profile_name)
                 .to_string_lossy()
                 .into_owned();
         } else {
-            let (w, name) = desired_profile(mode, layer, osk_active, panel_open, game_dualsense);
+            let (w, name) = desired_profile(mode, layer, osk_active, panel_open, &base, &game);
             want = w;
             profile_name = name;
-            profile = profile_path(name);
+            profile = profile_path(&profile_name);
         }
         match ip.composite_devices() {
             Err(e) => {
@@ -1763,7 +2188,7 @@ fn reconcile_loop(shared: Arc<Mutex<Shared>>, signal: Arc<ReconSignal>) {
                     last_status = "present";
                 }
                 for d in &devices {
-                    match ip.reconcile_device(d, want, &profile, profile_name) {
+                    match ip.reconcile_device(d, want, &profile, &profile_name) {
                         Ok(ReconcileOutcome::AlreadyOk) => {}
                         Ok(ReconcileOutcome::Applied {
                             before_intercept,
@@ -2135,6 +2560,95 @@ impl TongsService {
             .unwrap_or_default()
     }
 
+    /// The resolved pad profile's InputPlumber name for the
+    /// focused window (per-app profiles): the switcher's
+    /// status source.
+    fn profile(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.resolved.profile.clone())
+            .unwrap_or_default()
+    }
+
+    /// The resolved profile's display label ("Generic
+    /// Desktop", "Iron", a user scheme's name).
+    fn profile_label(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.resolved.label.clone())
+            .unwrap_or_default()
+    }
+
+    /// The resolved profile's class: game | tuned | generic.
+    fn profile_class(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.resolved.class.name().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Which ladder rung fired: temporary | yours | shipped
+    /// | detected | fallback.
+    fn profile_why(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.resolved.why.name().to_string())
+            .unwrap_or_default()
+    }
+
+    /// The profile the temporary override holds, or "" when
+    /// no override is in force.
+    fn temp_override(&self) -> String {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.temp_override.as_ref().map(|(_, p)| p.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Store generation, as a string (busctl-friendly like
+    /// the other state values): bumped when the daemon
+    /// observes the profile store change.
+    fn store_gen(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.store_gen.to_string())
+            .unwrap_or_default()
+    }
+
+    /// "Switch now" (proposal 5.2): hold `profile` for the
+    /// currently focused app as a temporary override —
+    /// runtime state only, dies when a different app takes
+    /// focus (decision 3). An empty profile clears the
+    /// override (back to the ladder). Returns false when no
+    /// app is focused or the profile does not exist.
+    fn switch_now(&self, profile: String) -> bool {
+        let mut sh = match self.shared.lock() {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        let Some(app) = sh.focused_app.clone() else {
+            return false;
+        };
+        if profile.is_empty() {
+            sh.temp_override = None;
+            sh.reresolve = true;
+            drop(sh);
+            self.recon.bump();
+            return true;
+        }
+        if !tongs::binds::effective_profile_path(&profile).exists()
+            && load_overrides().profile_meta(&profile).is_none()
+        {
+            return false;
+        }
+        sh.temp_override = Some((app, profile));
+        sh.reresolve = true;
+        drop(sh);
+        self.recon.bump();
+        true
+    }
+
     /// Effective TDP source (audit row 5): "global", or
     /// "per-game:<appid>" while the daemon holds a per-game
     /// override for the focused game.
@@ -2459,6 +2973,10 @@ async fn run_daemon() -> anyhow::Result<()> {
         panel: String::new(),
         focused_app: None,
         game_tdp: None,
+        resolved: ResolvedState::default(),
+        temp_override: None,
+        store_gen: 0,
+        reresolve: false,
     }));
     let core_shared = shared.clone();
     let recon_shared = shared.clone();
@@ -2466,6 +2984,7 @@ async fn run_daemon() -> anyhow::Result<()> {
     let tick_shared = shared.clone();
     let im_shared = shared.clone();
     let recon_signal = Arc::new(ReconSignal::new());
+    let core_signal = recon_signal.clone();
     std::thread::spawn(move || {
         let mut core = DaemonCore {
             sm: StateMachine::new(),
@@ -2478,7 +2997,14 @@ async fn run_daemon() -> anyhow::Result<()> {
             overrides_mtime: std::fs::metadata(user_overrides_path())
                 .and_then(|m| m.modified())
                 .ok(),
+            profiles_mtime: std::fs::metadata(tongs::binds::user_profiles_dir())
+                .and_then(|m| m.modified())
+                .ok(),
             shared: core_shared,
+            signal: core_signal,
+            last_focus: None,
+            pending_toast: None,
+            last_toasted: String::new(),
         };
         core.run();
     });
@@ -3156,6 +3682,232 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Hw { cmd } => run_hw(cmd),
         Cmd::Binds { cmd } => run_binds(cmd),
         Cmd::Library { cmd } => run_library(cmd),
+        Cmd::Profiles { cmd } => run_profiles(cmd),
+    }
+}
+
+/// Slug for a default profile name from an app id:
+/// lowercased, dots and other non-name characters folded to
+/// dashes ("com.spotify.Client" -> "com-spotify-client").
+/// Unambiguous rather than pretty — the switcher passes a
+/// display-derived name when it creates (proposal 5.2).
+fn app_id_slug(app_id: &str) -> String {
+    let mut s: String = app_id
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while s.contains("--") {
+        s = s.replace("--", "-");
+    }
+    s.trim_matches('-').to_string()
+}
+
+fn run_profiles(cmd: ProfilesCmd) -> anyhow::Result<()> {
+    use tongs::store;
+    let shipped_dir = std::path::PathBuf::from("/usr/share/inputplumber/profiles");
+    let user_dir = tongs::binds::user_profiles_dir();
+    match cmd {
+        ProfilesCmd::List => {
+            let table = load_overrides();
+            for p in store::list_profiles(&shipped_dir, &user_dir, &table) {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    p.name,
+                    p.class.name(),
+                    p.label,
+                    p.origin.name(),
+                    if p.internal { "1" } else { "0" },
+                );
+            }
+            Ok(())
+        }
+        ProfilesCmd::Show { name } => {
+            let table = load_overrides();
+            let list = store::list_profiles(&shipped_dir, &user_dir, &table);
+            let info = list
+                .iter()
+                .find(|p| p.name == name)
+                .ok_or_else(|| anyhow::anyhow!("no such profile: {name}"))?;
+            println!("name={}", info.name);
+            println!("class={}", info.class.name());
+            println!("label={}", info.label);
+            println!("origin={}", info.origin.name());
+            let user_path = tongs::binds::user_profile_path(&name);
+            let shipped_path = tongs::binds::shipped_profile_path(&name);
+            if user_path.exists() {
+                println!("user_file={}", user_path.display());
+            }
+            if shipped_path.exists() {
+                println!("shipped_file={}", shipped_path.display());
+            }
+            for (app, profile, his) in table.associations() {
+                if profile == name {
+                    println!("associated_app={app} ({})", if his { "yours" } else { "shipped" });
+                }
+            }
+            Ok(())
+        }
+        ProfilesCmd::Copy { src, dst } => {
+            let path = store::copy_profile(&shipped_dir, &user_dir, &src, &dst)?;
+            println!("copied {src} -> {dst} ({})", path.display());
+            Ok(())
+        }
+        ProfilesCmd::Create { name } => {
+            let path = store::create_blank(&user_dir, &name)?;
+            println!("created blank profile {name} ({})", path.display());
+            Ok(())
+        }
+        ProfilesCmd::Delete { name, force } => {
+            let table = load_overrides();
+            let affected: Vec<String> = table
+                .associations()
+                .into_iter()
+                .filter(|(_, p, his)| *p == name && *his)
+                .map(|(app, _, _)| app)
+                .collect();
+            if !affected.is_empty() && !force {
+                anyhow::bail!(
+                    "profile {name} is associated with {} app(s): {}; \
+                     those apps would fall back down the ladder. \
+                     Re-run with --force to clear those associations and delete.",
+                    affected.len(),
+                    affected.join(", ")
+                );
+            }
+            for app in &affected {
+                persist_app_pref(app, "profile", None)?;
+                println!("{app}: association cleared");
+            }
+            match store::delete_profile(&user_dir, &name)? {
+                store::DeleteOutcome::RemovedUserCopy => {
+                    println!("deleted your copy of {name}");
+                }
+                store::DeleteOutcome::NoUserCopy => {
+                    println!("{name}: no user copy existed (factory state already in force)");
+                }
+            }
+            Ok(())
+        }
+        ProfilesCmd::Rename { old, new } => {
+            let table = load_overrides();
+            let path = store::rename_profile(&shipped_dir, &user_dir, &old, &new)?;
+            // Rewrite his associations; shipped associations
+            // get user-layer entries to the new name (his
+            // layer wins, so the rename takes effect for
+            // them too).
+            for (app, profile, _) in table.associations() {
+                if profile == old {
+                    persist_app_pref(&app, "profile", Some(&format!("\"{new}\"")))?;
+                    println!("{app}: association -> {new}");
+                }
+            }
+            println!("renamed {old} -> {new} ({})", path.display());
+            Ok(())
+        }
+        ProfilesCmd::Associations => {
+            let table = load_overrides();
+            for (app, profile, his) in table.associations() {
+                println!("{app}\t{profile}\t{}", if his { "yours" } else { "shipped" });
+            }
+            Ok(())
+        }
+        ProfilesCmd::Associate { app_id, profile } => {
+            // The profile must exist (a file or declared
+            // metadata): associating a typo would resolve the
+            // app to an empty seeded scheme at focus time.
+            let table = load_overrides();
+            let known = store::list_profiles(&shipped_dir, &user_dir, &table)
+                .iter()
+                .any(|p| p.name == profile && !p.internal);
+            if !known {
+                anyhow::bail!("no such profile: {profile} (see `tongs profiles list`)");
+            }
+            persist_app_pref(&app_id, "profile", Some(&format!("\"{profile}\"")))?;
+            println!("{app_id}: profile = {profile} (yours)");
+            Ok(())
+        }
+        ProfilesCmd::Unassociate { app_id } => {
+            persist_app_pref(&app_id, "profile", None)?;
+            println!("{app_id}: association removed");
+            Ok(())
+        }
+        ProfilesCmd::Resolve { app_id } => {
+            let table = load_overrides();
+            let win = WindowInfo {
+                app_id: app_id.clone(),
+                ..Default::default()
+            };
+            match tongs::resolve::resolve(&win, &table, false, None) {
+                Some(res) => {
+                    println!("app_id={app_id}");
+                    println!("profile={}", res.profile);
+                    println!("class={}", res.class.name());
+                    println!("why={}", res.why.name());
+                    println!("label={}", res.label);
+                }
+                None => {
+                    println!("app_id={app_id}");
+                    println!("transparent=1");
+                }
+            }
+            Ok(())
+        }
+        ProfilesCmd::SwitchNow { profile } => {
+            // Runtime state: only the daemon can hold it, so
+            // this goes through its D-Bus service (the
+            // Capture verb's busctl pattern).
+            let name = profile.as_deref().unwrap_or("");
+            let out = std::process::Command::new("busctl")
+                .args([
+                    "--user", "call", "org.niello.Tongs", "/org/niello/Tongs",
+                    "org.niello.Tongs", "SwitchNow", "s", name,
+                ])
+                .output()?;
+            if !out.status.success() {
+                anyhow::bail!(
+                    "SwitchNow failed (is the daemon running?): {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            let reply = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if reply == "b true" {
+                if name.is_empty() {
+                    println!("temporary override cleared");
+                } else {
+                    println!("temporary override: {name} (until the focused app changes)");
+                }
+                Ok(())
+            } else {
+                anyhow::bail!(
+                    "the daemon refused the override (no focused app, or no such profile)"
+                );
+            }
+        }
+        ProfilesCmd::CreateForApp { app_id, name } => {
+            let table = load_overrides();
+            let win = WindowInfo {
+                app_id: app_id.clone(),
+                ..Default::default()
+            };
+            let res = tongs::resolve::resolve(&win, &table, false, None)
+                .ok_or_else(|| anyhow::anyhow!("{app_id} is a transparent shell surface"))?;
+            let name = name.unwrap_or_else(|| app_id_slug(&app_id));
+            let path = store::copy_profile(&shipped_dir, &user_dir, &res.profile, &name)?;
+            persist_app_pref(&app_id, "profile", Some(&format!("\"{name}\"")))?;
+            println!(
+                "created {name} for {app_id} from {} ({}) and associated it",
+                res.profile,
+                path.display()
+            );
+            Ok(())
+        }
     }
 }
 
@@ -3262,6 +4014,17 @@ fn run_state() -> anyhow::Result<()> {
     // their last value, like the layer fields above).
     println!("tdp_source={}", get("TdpSource").unwrap_or_default());
     println!("focused_app={}", get("FocusedApp").unwrap_or_default());
+    // Per-app profile resolution (Dec 29, 2026): the profile
+    // in force for the focused window, its class and label,
+    // and which ladder rung fired. Empty when the daemon is
+    // not answering (consumers keep their last value, like
+    // the layer fields above).
+    println!("profile={}", get("Profile").unwrap_or_default());
+    println!("profile_label={}", get("ProfileLabel").unwrap_or_default());
+    println!("profile_class={}", get("ProfileClass").unwrap_or_default());
+    println!("profile_why={}", get("ProfileWhy").unwrap_or_default());
+    println!("temp_override={}", get("TempOverride").unwrap_or_default());
+    println!("store_gen={}", get("StoreGen").unwrap_or_default());
     // Global overlay / FPS limit ([perf] in tongs.toml).
     let perf = load_overrides().perf();
     println!("overlay={}", perf.overlay.map(|o| o.name()).unwrap_or("off"));
@@ -3578,57 +4341,66 @@ mod tests {
 
     #[test]
     fn keys_layer_only_swaps_the_shell_profile() {
-        // Base shell and game are untouched by the layer.
+        // Layer 0 is the RESOLVED profile (per-app profiles):
+        // whatever the ladder picked for the focused app is
+        // the base; with Generic in force that is niello-shell.
         assert_eq!(
-            desired_profile(Mode::Shell, 0, false, false, false),
-            (InterceptMode::Pass, "niello-shell")
+            desired_profile(Mode::Shell, 0, false, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-shell".to_string())
+        );
+        // A tuned base (Iron) sits at layer 0 unchanged.
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, false, false, "niello-keys", "niello-game"),
+            (InterceptMode::Pass, "niello-keys".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Game, 0, false, false, false),
-            (InterceptMode::Pass, "niello-game")
+            desired_profile(Mode::Game, 0, false, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-game".to_string())
         );
-        // Each layer index picks its shell profile, never the
-        // game one, and out-of-range indices clamp to the last.
+        // Each layer index picks its excursion profile, never
+        // the base or the game one, and out-of-range indices
+        // clamp to the last.
         assert_eq!(
-            desired_profile(Mode::Shell, 1, false, false, false),
-            (InterceptMode::Pass, "niello-keys")
-        );
-        assert_eq!(
-            desired_profile(Mode::Shell, 4, false, false, false),
-            (InterceptMode::Pass, "niello-keys4")
+            desired_profile(Mode::Shell, 1, false, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-keys".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 9, false, false, false),
-            (InterceptMode::Pass, "niello-keys4")
+            desired_profile(Mode::Shell, 4, false, false, "spotify", "niello-game"),
+            (InterceptMode::Pass, "niello-keys4".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Game, 3, false, false, false),
-            (InterceptMode::Pass, "niello-game")
+            desired_profile(Mode::Shell, 9, false, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-keys4".to_string())
+        );
+        assert_eq!(
+            desired_profile(Mode::Game, 3, false, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-game".to_string())
         );
     }
 
     #[test]
     fn osk_profile_sits_above_the_keys_layer() {
         // While step mode is engaged the OSK profile wins over
-        // any keys layer; the layer index is preserved, so with
-        // the OSK gone the same layer is desired again (spec
-        // 6.7 amendment composition with spec 8.8).
+        // any keys layer and over the resolved base; the layer
+        // index is preserved, so with the OSK gone the same
+        // layer is desired again (spec 6.7 amendment
+        // composition with spec 8.8).
         assert_eq!(
-            desired_profile(Mode::Shell, 0, true, false, false),
-            (InterceptMode::Pass, "niello-osk")
+            desired_profile(Mode::Shell, 0, true, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-osk".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, true, false, false),
-            (InterceptMode::Pass, "niello-osk")
+            desired_profile(Mode::Shell, 2, true, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-osk".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, false, false, false),
-            (InterceptMode::Pass, "niello-keys2")
+            desired_profile(Mode::Shell, 2, false, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-keys2".to_string())
         );
         // Game mode ignores the OSK term entirely.
         assert_eq!(
-            desired_profile(Mode::Game, 0, true, false, false),
-            (InterceptMode::Pass, "niello-game")
+            desired_profile(Mode::Game, 0, true, false, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-game".to_string())
         );
     }
 
@@ -3639,34 +4411,83 @@ mod tests {
         // still wins over the panel, and game mode ignores
         // the panel state entirely.
         assert_eq!(
-            desired_profile(Mode::Shell, 0, false, true, false),
-            (InterceptMode::Pass, "niello-panel")
+            desired_profile(Mode::Shell, 0, false, true, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-panel".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, false, true, false),
-            (InterceptMode::Pass, "niello-panel")
+            desired_profile(Mode::Shell, 2, false, true, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-panel".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Shell, 2, true, true, false),
-            (InterceptMode::Pass, "niello-osk")
+            desired_profile(Mode::Shell, 2, true, true, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-osk".to_string())
         );
         assert_eq!(
-            desired_profile(Mode::Game, 0, false, true, false),
-            (InterceptMode::Pass, "niello-game")
+            desired_profile(Mode::Game, 0, false, true, "niello-shell", "niello-game"),
+            (InterceptMode::Pass, "niello-game".to_string())
         );
     }
 
     #[test]
-    fn dualsense_only_swaps_the_game_profile() {
+    fn game_profile_comes_from_the_resolution() {
+        // The DualSense choice is folded into the resolved
+        // game profile by ResolvedState::from_resolution; the
+        // reconciler just holds what it is told.
         assert_eq!(
-            desired_profile(Mode::Game, 0, false, false, true),
-            (InterceptMode::Pass, "niello-game-dualsense")
+            desired_profile(Mode::Game, 0, false, false, "niello-shell", "niello-game-dualsense"),
+            (InterceptMode::Pass, "niello-game-dualsense".to_string())
         );
-        // Shell mode never sees the DS5 profile, flag or not.
+        // A remapped game profile (decision 9) is held
+        // verbatim in game mode and never leaks into shell.
         assert_eq!(
-            desired_profile(Mode::Shell, 0, false, false, true),
-            (InterceptMode::Pass, "niello-shell")
+            desired_profile(Mode::Game, 0, false, false, "niello-shell", "my-game-scheme"),
+            (InterceptMode::Pass, "my-game-scheme".to_string())
         );
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, false, false, "niello-shell", "my-game-scheme"),
+            (InterceptMode::Pass, "niello-shell".to_string())
+        );
+    }
+
+    #[test]
+    fn resolution_toast_text_names_profile_and_why() {
+        let mut res = ResolvedState::default();
+        assert_eq!(
+            resolution_osd_text(&res),
+            "Generic Desktop — no profile for this app"
+        );
+        res.label = "Iron".to_string();
+        res.why = Why::Shipped;
+        assert_eq!(resolution_osd_text(&res), "Iron — built-in profile");
+        res.label = "Spotify".to_string();
+        res.why = Why::Yours;
+        assert_eq!(resolution_osd_text(&res), "Spotify — your profile");
+        res.why = Why::Temporary;
+        assert_eq!(resolution_osd_text(&res), "Spotify — temporary override");
+    }
+
+    #[test]
+    fn resolved_state_folds_the_dualsense_choice() {
+        let res = Resolution {
+            profile: "niello-game".to_string(),
+            class: ProfileClass::Game,
+            why: Why::DetectedGame,
+            label: "Passthrough".to_string(),
+        };
+        let st = ResolvedState::from_resolution(&res, Some("g".into()), true);
+        assert_eq!(st.game_profile, "niello-game-dualsense");
+        let st = ResolvedState::from_resolution(&res, Some("g".into()), false);
+        assert_eq!(st.game_profile, "niello-game");
+        // A remapped game profile ignores the target flag.
+        let res2 = Resolution {
+            profile: "my-game-scheme".to_string(),
+            class: ProfileClass::Game,
+            why: Why::Yours,
+            label: "my-game-scheme".to_string(),
+        };
+        let st = ResolvedState::from_resolution(&res2, Some("g".into()), true);
+        assert_eq!(st.game_profile, "my-game-scheme");
+        assert_eq!(st.profile, "my-game-scheme");
     }
 
     #[test]

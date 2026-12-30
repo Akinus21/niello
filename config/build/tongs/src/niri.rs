@@ -259,9 +259,18 @@ impl NiriClient {
     }
 
     /// Open the event stream; returns a buffered reader yielding one
-    /// event JSON object per line.
+    /// event JSON object per line. The stream carries a 200 ms
+    /// read timeout so the daemon loop gets a periodic tick (the
+    /// mode machine's debounce, store-change re-resolution and
+    /// the resolution toast all run on it) instead of waking
+    /// only when niri happens to emit an event. A timeout error
+    /// leaves any partially read line in the caller's buffer:
+    /// BufReader moves buffered bytes into the caller's string
+    /// as it goes, so keeping the string un-cleared across a
+    /// timeout error is lossless.
     pub fn event_stream(&self) -> anyhow::Result<BufReader<UnixStream>> {
         let mut stream = UnixStream::connect(&self.path)?;
+        stream.set_read_timeout(Some(std::time::Duration::from_millis(200)))?;
         stream.write_all(b"\"EventStream\"\n")?;
         Ok(BufReader::new(stream))
     }

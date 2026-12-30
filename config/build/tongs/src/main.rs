@@ -466,6 +466,49 @@ fn announce_resolution(res: &ResolvedState) {
     noctalia_msg(&["osd-show", "layers", &text]);
 }
 
+/// The profile the state surfaces report (the D-Bus
+/// getters, `tongs state`): normally the ladder's
+/// resolution — but while a handheld panel holds the shell,
+/// the PANEL profile is the one in force, and the state
+/// must say so. Precedence (ruling, Dec 30, 2026):
+/// capture > OSK > panel > app-profile resolution > keys
+/// layer > mode. A panel is a transient shell surface and
+/// owns the pad while it is open, exactly the logic that
+/// already puts the OSK above mode/layer; the reconciler
+/// has applied the panel profile in this position since
+/// 2171db5, but the state getters kept reporting the
+/// underlying resolution, so `tongs state` showed Iron's
+/// profile with the quick panel open over it. The resolved
+/// app profile resumes here the moment the panel closes,
+/// because the panel state clears on close. The OSK and
+/// capture keep reporting the underlying resolution: both
+/// are momentary pad states, and the indicator deliberately
+/// names what the pad returns to when they end.
+/// Returns (name, label, class, why).
+fn state_profile(
+    mode: Mode,
+    panel_open: bool,
+    osk_active: bool,
+    capturing: bool,
+    res: &ResolvedState,
+) -> (String, String, String, String) {
+    if mode == Mode::Shell && panel_open && !osk_active && !capturing {
+        (
+            tongs::mode::PROFILE_PANEL.to_string(),
+            "Panel".to_string(),
+            ProfileClass::Tuned.name().to_string(),
+            "panel".to_string(),
+        )
+    } else {
+        (
+            res.profile.clone(),
+            res.label.clone(),
+            res.class.name().to_string(),
+            res.why.name().to_string(),
+        )
+    }
+}
+
 /// Text of the OSK focus-flip toast (Dec 29, 2026). Pure so
 /// the wording is unit-testable, like layer_osd_text.
 fn osk_focus_osd_text(keyboard: bool) -> &'static str {
@@ -2565,39 +2608,49 @@ impl TongsService {
             .unwrap_or_default()
     }
 
-    /// The resolved pad profile's InputPlumber name for the
-    /// focused window (per-app profiles): the switcher's
-    /// status source.
+    /// The pad profile in force for the focused window
+    /// (per-app profiles): the ladder's resolution, or the
+    /// panel profile while a handheld panel holds the shell
+    /// (see state_profile). The switcher's status source.
     fn profile(&self) -> String {
         self.shared
             .lock()
-            .map(|s| s.resolved.profile.clone())
+            .map(|s| {
+                state_profile(s.mode, !s.panel.is_empty(), s.osk.step_active, s.capture.active, &s.resolved).0
+            })
             .unwrap_or_default()
     }
 
-    /// The resolved profile's display label ("Generic
-    /// Desktop", "Iron", a user scheme's name).
+    /// The in-force profile's display label ("Generic
+    /// Desktop", "Iron", "Panel", a user scheme's name).
     fn profile_label(&self) -> String {
         self.shared
             .lock()
-            .map(|s| s.resolved.label.clone())
+            .map(|s| {
+                state_profile(s.mode, !s.panel.is_empty(), s.osk.step_active, s.capture.active, &s.resolved).1
+            })
             .unwrap_or_default()
     }
 
-    /// The resolved profile's class: game | tuned | generic.
+    /// The in-force profile's class: game | tuned | generic.
     fn profile_class(&self) -> String {
         self.shared
             .lock()
-            .map(|s| s.resolved.class.name().to_string())
+            .map(|s| {
+                state_profile(s.mode, !s.panel.is_empty(), s.osk.step_active, s.capture.active, &s.resolved).2
+            })
             .unwrap_or_default()
     }
 
-    /// Which ladder rung fired: temporary | yours | shipped
-    /// | detected | fallback.
+    /// Why the in-force profile holds: temporary | yours |
+    /// shipped | detected | fallback (the ladder), or panel
+    /// while a panel holds the shell.
     fn profile_why(&self) -> String {
         self.shared
             .lock()
-            .map(|s| s.resolved.why.name().to_string())
+            .map(|s| {
+                state_profile(s.mode, !s.panel.is_empty(), s.osk.step_active, s.capture.active, &s.resolved).3
+            })
             .unwrap_or_default()
     }
 
@@ -4428,6 +4481,20 @@ mod tests {
             desired_profile(Mode::Shell, 0, false, true, "niello-shell", "niello-game"),
             (InterceptMode::Pass, "niello-panel".to_string())
         );
+        // The panel also wins over a TUNED app's resolved
+        // profile (precedence ruling, Dec 30, 2026): quick
+        // panel open over focused Iron — whose resolution is
+        // niello-keys, where RT is Ctrl+I — must hold the
+        // panel profile, where RT is Enter. Closing the panel
+        // returns Iron's profile.
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, false, true, "niello-keys", "niello-game"),
+            (InterceptMode::Pass, "niello-panel".to_string())
+        );
+        assert_eq!(
+            desired_profile(Mode::Shell, 0, false, false, "niello-keys", "niello-game"),
+            (InterceptMode::Pass, "niello-keys".to_string())
+        );
         assert_eq!(
             desired_profile(Mode::Shell, 2, false, true, "niello-shell", "niello-game"),
             (InterceptMode::Pass, "niello-panel".to_string())
@@ -4460,6 +4527,67 @@ mod tests {
         assert_eq!(
             desired_profile(Mode::Shell, 0, false, false, "niello-shell", "my-game-scheme"),
             (InterceptMode::Pass, "niello-shell".to_string())
+        );
+    }
+
+    #[test]
+    fn state_profile_names_the_panel_while_a_panel_is_open() {
+        // The state surfaces must report the profile in
+        // force, not the bare resolution (precedence ruling,
+        // Dec 30, 2026): quick panel open over focused Iron
+        // reports the panel profile; the moment the panel
+        // closes, Iron's resolution is the report again.
+        let iron = ResolvedState {
+            app_id: "org.blueak.iron".to_string(),
+            profile: "niello-keys".to_string(),
+            game_profile: "niello-game".to_string(),
+            class: ProfileClass::Tuned,
+            why: Why::Shipped,
+            label: "Iron".to_string(),
+        };
+        assert_eq!(
+            state_profile(Mode::Shell, true, false, false, &iron),
+            (
+                "niello-panel".to_string(),
+                "Panel".to_string(),
+                "tuned".to_string(),
+                "panel".to_string(),
+            )
+        );
+        assert_eq!(
+            state_profile(Mode::Shell, false, false, false, &iron),
+            (
+                "niello-keys".to_string(),
+                "Iron".to_string(),
+                "tuned".to_string(),
+                "shipped".to_string(),
+            )
+        );
+        // The OSK and capture sit ABOVE the panel in the
+        // precedence and keep reporting the underlying
+        // resolution (the indicator names what the pad
+        // returns to when they end).
+        assert_eq!(
+            state_profile(Mode::Shell, true, true, false, &iron).0,
+            "niello-keys"
+        );
+        assert_eq!(
+            state_profile(Mode::Shell, true, false, true, &iron).0,
+            "niello-keys"
+        );
+        // A stale panel string in game mode (the reconciler
+        // clears it on game entry) never shadows a game.
+        let game = ResolvedState {
+            profile: "niello-game".to_string(),
+            game_profile: "niello-game".to_string(),
+            class: ProfileClass::Game,
+            why: Why::DetectedGame,
+            label: "Passthrough".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            state_profile(Mode::Game, true, false, false, &game).0,
+            "niello-game"
         );
     }
 

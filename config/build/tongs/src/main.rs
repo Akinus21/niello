@@ -2544,6 +2544,21 @@ async fn watch_sleep_resume(signal: Arc<ReconSignal>) {
 
 // ── DBus session service for the Noctalia plugin ─────────────────
 
+/// The app a "Switch now" override targets: the live
+/// focused app when there is one; otherwise the app the
+/// current resolution belongs to. While a shell panel holds
+/// keyboard focus niri reports no focused window, but the
+/// resolution (and the app under the panel) persists — the
+/// switcher panel is itself such a panel, so keying off the
+/// live focus alone would make its own Switch-now refuse.
+fn switch_target_app(focused: &Option<String>, resolved_app: &str) -> Option<String> {
+    match focused {
+        Some(app) if !app.is_empty() => Some(app.clone()),
+        _ if !resolved_app.is_empty() => Some(resolved_app.to_string()),
+        _ => None,
+    }
+}
+
 struct TongsService {
     shared: Arc<Mutex<Shared>>,
     device: &'static tongs::hardware::DeviceProfile,
@@ -2680,12 +2695,23 @@ impl TongsService {
     /// focus (decision 3). An empty profile clears the
     /// override (back to the ladder). Returns false when no
     /// app is focused or the profile does not exist.
+    ///
+    /// The target app is the live focus if there is one,
+    /// else the app the current resolution belongs to: while
+    /// a shell panel holds keyboard focus niri reports NO
+    /// focused window (shared.focused_app is None), but the
+    /// resolution — and the app under the panel — persists.
+    /// Keying off the live focus alone made Switch-now
+    /// refuse from the switcher panel itself, the one
+    /// surface that exists to call it (found on device,
+    /// Dec 30, 2026: panel open ⇒ focused_app empty ⇒
+    /// "the daemon refused the override").
     fn switch_now(&self, profile: String) -> bool {
         let mut sh = match self.shared.lock() {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(app) = sh.focused_app.clone() else {
+        let Some(app) = switch_target_app(&sh.focused_app, &sh.resolved.app_id) else {
             return false;
         };
         if profile.is_empty() {
@@ -4351,6 +4377,29 @@ fn run_set_refresh(hz: u32) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_target_app_prefers_live_focus_then_resolution() {
+        // Live focus wins when there is one.
+        assert_eq!(
+            switch_target_app(&Some("org.gnome.Loupe".into()), "org.blueak.iron"),
+            Some("org.gnome.Loupe".to_string())
+        );
+        // Panel holding the shell: no live focus, the
+        // resolution's app is the target (the switcher
+        // panel's own case).
+        assert_eq!(
+            switch_target_app(&None, "org.gnome.Loupe"),
+            Some("org.gnome.Loupe".to_string())
+        );
+        // Nothing focused and nothing resolved: refuse.
+        assert_eq!(switch_target_app(&None, ""), None);
+        // An empty live focus string is no focus at all.
+        assert_eq!(
+            switch_target_app(&Some(String::new()), "org.gnome.Loupe"),
+            Some("org.gnome.Loupe".to_string())
+        );
+    }
 
     #[test]
     fn ui_guide_is_not_a_press_action() {

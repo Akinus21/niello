@@ -328,11 +328,16 @@ fn user_overrides_path() -> PathBuf {
 }
 
 fn load_overrides() -> OverrideTable {
-    OverrideTable::load(
+    let mut table = OverrideTable::load(
         Some(std::path::Path::new(SHIPPED_OVERRIDES)),
         Some(&user_overrides_path()),
     )
-    .unwrap_or_default()
+    .unwrap_or_default();
+    // The compiled-in factory defaults fill gaps the booted
+    // image's defaults file predates (profile metadata and
+    // associations); the file wins wherever it speaks.
+    table.seed_factory_defaults();
+    table
 }
 
 // ── Shell surface control ────────────────────────────────────────

@@ -474,6 +474,60 @@ impl OverrideTable {
         Ok(table)
     }
 
+    /// Fill factory gaps from the compiled-in shipped
+    /// defaults (SHIPPED_DEFAULTS_TOML): profile metadata the
+    /// table lacks, and the `profile` association on shipped
+    /// app entries that predate it. The binary's factory data
+    /// must never be older than the binary — a userspace-
+    /// override daemon running on an older booted image reads
+    /// that image's tongs-defaults.toml, and without this the
+    /// shipped associations and labels would silently vanish
+    /// until the next image switch. The file still wins
+    /// wherever it speaks: only ABSENT metadata and ABSENT
+    /// profile keys are filled, nothing is overwritten.
+    /// Called by the daemon/CLI loader, not by load() itself,
+    /// so unit tests over temp files see exactly their files.
+    pub fn seed_factory_defaults(&mut self) {
+        let Ok(factory) = OverrideTable::from_toml_str(SHIPPED_DEFAULTS_TOML) else {
+            return;
+        };
+        for (name, meta) in &factory.profiles_meta {
+            self.profiles_meta.entry(name.clone()).or_insert_with(|| meta.clone());
+        }
+        for (app, entry) in &factory.user_apps {
+            // from_toml_str parks its apps in the user layer;
+            // here they are the factory (shipped) entries.
+            let Some(profile) = entry.profile.clone() else {
+                continue;
+            };
+            match self.shipped_apps.get_mut(app) {
+                Some(e) => {
+                    if e.profile.is_none() {
+                        e.profile = Some(profile.clone());
+                    }
+                }
+                None => {
+                    self.shipped_apps.insert(app.clone(), entry.clone());
+                }
+            }
+            // Mirror into the merged view when his layer does
+            // not carry the app (the merged entry is then the
+            // shipped one).
+            if !self.user_apps.contains_key(app) {
+                match self.apps.get_mut(app) {
+                    Some(e) => {
+                        if e.profile.is_none() {
+                            e.profile = Some(profile);
+                        }
+                    }
+                    None => {
+                        self.apps.insert(app.clone(), entry.clone());
+                    }
+                }
+            }
+        }
+    }
+
     pub fn from_toml_str(text: &str) -> anyhow::Result<Self> {
         let parsed: TableFile = toml::from_str(text)?;
         Ok(OverrideTable {
@@ -867,5 +921,54 @@ pointer_sensitivity = 1.5
     fn missing_files_are_empty_table() {
         let t = OverrideTable::load(None, None).unwrap();
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn factory_seeding_fills_gaps_without_overwriting() {
+        // An old shipped file: Steam without a profile key,
+        // no [profiles] metadata at all.
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = dir.path().join("shipped.toml");
+        std::fs::write(
+            &shipped,
+            "[apps.\"com.valvesoftware.Steam\"]\nvirtual_target = \"xbox\"\n",
+        )
+        .unwrap();
+        let mut t = OverrideTable::load(Some(&shipped), None).unwrap();
+        assert_eq!(t.shipped_association("com.valvesoftware.Steam"), None);
+        t.seed_factory_defaults();
+        // The association and the metadata arrive from the
+        // compiled-in factory defaults.
+        assert_eq!(
+            t.shipped_association("com.valvesoftware.Steam"),
+            Some("niello-game")
+        );
+        assert_eq!(
+            t.shipped_association("org.blueak.iron"),
+            Some("niello-keys")
+        );
+        assert_eq!(
+            t.profile_meta("niello-shell").and_then(|m| m.label.as_deref()),
+            Some("Generic Desktop")
+        );
+        // The file's own keys are untouched.
+        assert_eq!(
+            t.lookup("com.valvesoftware.Steam")
+                .and_then(|o| o.virtual_target.as_deref()),
+            Some("xbox")
+        );
+        // A file that DOES speak wins over the factory.
+        std::fs::write(
+            &shipped,
+            "[apps.\"org.blueak.iron\"]\nprofile = \"something-else\"\n\n[profiles.\"niello-keys\"]\nclass = \"tuned\"\nlabel = \"Custom\"\n",
+        )
+        .unwrap();
+        let mut t = OverrideTable::load(Some(&shipped), None).unwrap();
+        t.seed_factory_defaults();
+        assert_eq!(t.shipped_association("org.blueak.iron"), Some("something-else"));
+        assert_eq!(
+            t.profile_meta("niello-keys").and_then(|m| m.label.as_deref()),
+            Some("Custom")
+        );
     }
 }

@@ -135,21 +135,35 @@ impl ImTracker {
 /// per-surface marker file in `$XDG_RUNTIME_DIR` for each such
 /// overlay (`iron-overlay-<surface>`; the names are a matched
 /// pair with Iron's `overlay_marker` module) and removes it
-/// when the overlay closes. While any marker exists AND Iron
-/// is the focused app, text-input activations come from an
-/// overlay entry, not from a field the user means to type
-/// into, so auto-show is suppressed. Iron releases the
-/// settings marker while a settings field is being edited
-/// (its text sub-state), so genuine typing still shows the
-/// OSK exactly as before.
-pub fn iron_overlay_open(focused_app: Option<&str>) -> bool {
-    if focused_app != Some("org.blueak.iron") {
-        return false;
-    }
+/// when the overlay closes. While any marker exists,
+/// text-input activations come from an overlay entry, not
+/// from a field the user means to type into, so auto-show is
+/// suppressed. Iron releases the settings marker while a
+/// settings field is being edited (its text sub-state), so
+/// genuine typing still shows the OSK exactly as before.
+///
+/// The marker alone is the test — deliberately no focused-app
+/// condition. The first cut (6845b80) also required the
+/// daemon's focused app to read as Iron, but while an overlay
+/// is up the window-focus tracking reads NO focused app (the
+/// overlay's grab blanks it; the profile resolution falls
+/// back to Generic Desktop at the same moment), so the
+/// condition could never hold in the very case it exists for.
+/// Device proof, Dec 30, 2026: palette opened over a page
+/// whose field had auto-shown the OSK; the palette marker
+/// existed, focused_app read empty, and the OSK stayed up
+/// over the palette. Iron is the markers' only writer and
+/// removes them on close, so existence is a sound signal.
+pub fn iron_overlay_open() -> bool {
     let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") else {
         return false;
     };
-    let base = std::path::Path::new(&dir);
+    any_iron_overlay_marker(std::path::Path::new(&dir))
+}
+
+/// The marker-existence half of [`iron_overlay_open`], split
+/// out so tests can point it at a scratch directory.
+fn any_iron_overlay_marker(base: &std::path::Path) -> bool {
     ["palette", "settings", "find"]
         .iter()
         .any(|s| base.join(format!("iron-overlay-{s}")).exists())
@@ -408,6 +422,28 @@ mod tests {
         assert_eq!(t.on_focus(false, true, true, false), Some(false));
         t.note_transition(false, true);
         assert_eq!(t.on_focus(true, true, false, false), Some(true));
+    }
+
+    #[test]
+    #[test]
+    fn marker_presence_is_the_whole_overlay_test() {
+        // No focused-app input exists anymore: a marker file
+        // in the runtime dir is, by itself, the overlay signal
+        // (Dec 30, 2026 — the focus reading is blank exactly
+        // while an overlay is up).
+        let dir = std::env::temp_dir().join(format!(
+            "tongs-imbridge-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!any_iron_overlay_marker(&dir));
+        std::fs::write(dir.join("iron-overlay-palette"), "").unwrap();
+        assert!(any_iron_overlay_marker(&dir));
+        std::fs::remove_file(dir.join("iron-overlay-palette")).unwrap();
+        assert!(!any_iron_overlay_marker(&dir));
+        std::fs::write(dir.join("iron-overlay-settings"), "").unwrap();
+        assert!(any_iron_overlay_marker(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

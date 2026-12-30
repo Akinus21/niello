@@ -3191,9 +3191,7 @@ async fn run_daemon() -> anyhow::Result<()> {
                                 // while they are up: their entry's
                                 // text claim must not auto-show
                                 // the OSK over them.
-                                let suppressed = tongs::imbridge::iron_overlay_open(
-                                    sh.focused_app.as_deref(),
-                                );
+                                let suppressed = tongs::imbridge::iron_overlay_open();
                                 sh.im.on_focus(
                                     ev == tongs::imbridge::ImFocusEvent::Activated,
                                     shell,

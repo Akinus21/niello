@@ -2623,6 +2623,20 @@ impl TongsService {
             .unwrap_or_default()
     }
 
+    /// App id the current profile resolution belongs to.
+    /// Unlike focused_app this survives a shell panel
+    /// holding keyboard focus (niri then reports no focused
+    /// window): it names the app UNDER the panel, which is
+    /// the app a panel acts on. The switcher panel's target
+    /// source (added Dec 30, 2026 after the panel was found
+    /// snapshotting an empty or stale focused_app).
+    fn resolved_app(&self) -> String {
+        self.shared
+            .lock()
+            .map(|s| s.resolved.app_id.clone())
+            .unwrap_or_default()
+    }
+
     /// The pad profile in force for the focused window
     /// (per-app profiles): the ladder's resolution, or the
     /// panel profile while a handheld panel holds the shell
@@ -4107,6 +4121,11 @@ fn run_state() -> anyhow::Result<()> {
     // their last value, like the layer fields above).
     println!("tdp_source={}", get("TdpSource").unwrap_or_default());
     println!("focused_app={}", get("FocusedApp").unwrap_or_default());
+    // The app the current resolution belongs to: survives a
+    // shell panel blanking the live focus (see the daemon's
+    // ResolvedApp property). Panels acting on "the focused
+    // app" should target this, not focused_app.
+    println!("resolved_app={}", get("ResolvedApp").unwrap_or_default());
     // Per-app profile resolution (Dec 29, 2026): the profile
     // in force for the focused window, its class and label,
     // and which ladder rung fired. Empty when the daemon is

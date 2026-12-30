@@ -1443,6 +1443,12 @@ struct Shared {
     /// App id of the currently focused window, if any (the
     /// per-game panel's "current game" source).
     focused_app: Option<String>,
+    /// App id of the most recent REAL window focus. Unlike
+    /// focused_app and the resolution, a focus loss (bare
+    /// desktop, a shell panel) never clears it: it is the
+    /// last-resort anchor for "the app a panel acts on"
+    /// when the resolution itself was already reset.
+    last_app: Option<String>,
     /// Per-game TDP override currently applied by the daemon
     /// (spec 6.8, audit row 5): the game, the watts applied,
     /// and the global watts to restore on focus-out. Restore
@@ -1860,6 +1866,7 @@ impl DaemonCore {
                             );
                         }
                         sh.focused_app = Some(info.app_id.clone());
+                        sh.last_app = Some(info.app_id.clone());
                     }
                     self.last_focus = Some((info.clone(), dualsense));
                     // Per-game TDP (spec 6.8, audit row 5):
@@ -1901,18 +1908,36 @@ impl DaemonCore {
                 }
             }
             None => {
-                if let Ok(mut sh) = self.shared.lock() {
+                let panel_held = if let Ok(mut sh) = self.shared.lock() {
                     sh.focused_app = None;
-                    // No window focused: the resolution falls
-                    // back to Generic Desktop (the desktop
-                    // itself is the generic surface). The
-                    // temporary override is kept — it is
-                    // scoped to its app and dies when a
-                    // different app takes focus, not on an
-                    // empty focus.
-                    sh.resolved = ResolvedState::default();
+                    let panel_held = !sh.panel.is_empty();
+                    if !panel_held {
+                        // No window focused: the resolution
+                        // falls back to Generic Desktop (the
+                        // desktop itself is the generic
+                        // surface). The temporary override is
+                        // kept — it is scoped to its app and
+                        // dies when a different app takes
+                        // focus, not on an empty focus.
+                        sh.resolved = ResolvedState::default();
+                    }
+                    // With a panel held, the focus loss is
+                    // the panel's, not the user's: niri
+                    // reports no focused window the whole
+                    // time a layer panel holds keyboard
+                    // focus, but the resolution — and the
+                    // app under the panel — persist. Zeroing
+                    // them here (the pre-Dec-30 behaviour)
+                    // left the switcher panel with no app
+                    // to act on and Switch-now with nothing
+                    // to anchor to.
+                    panel_held
+                } else {
+                    false
+                };
+                if !panel_held {
+                    self.last_focus = None;
                 }
-                self.last_focus = None;
                 self.apply_tdp_focus(None);
                 let acts = self.sm.handle(Event::FocusShell, now);
                 self.apply(acts);
@@ -2546,16 +2571,24 @@ async fn watch_sleep_resume(signal: Arc<ReconSignal>) {
 
 /// The app a "Switch now" override targets: the live
 /// focused app when there is one; otherwise the app the
-/// current resolution belongs to. While a shell panel holds
-/// keyboard focus niri reports no focused window, but the
-/// resolution (and the app under the panel) persists — the
-/// switcher panel is itself such a panel, so keying off the
-/// live focus alone would make its own Switch-now refuse.
-fn switch_target_app(focused: &Option<String>, resolved_app: &str) -> Option<String> {
+/// current resolution belongs to; otherwise the most
+/// recent real focus. While a shell panel holds keyboard
+/// focus niri reports no focused window, but the app under
+/// the panel is still the target — the switcher panel is
+/// itself such a panel, so keying off the live focus alone
+/// would make its own Switch-now refuse.
+fn switch_target_app(
+    focused: &Option<String>,
+    resolved_app: &str,
+    last_app: &Option<String>,
+) -> Option<String> {
     match focused {
         Some(app) if !app.is_empty() => Some(app.clone()),
         _ if !resolved_app.is_empty() => Some(resolved_app.to_string()),
-        _ => None,
+        _ => match last_app {
+            Some(app) if !app.is_empty() => Some(app.clone()),
+            _ => None,
+        },
     }
 }
 
@@ -2634,6 +2667,17 @@ impl TongsService {
         self.shared
             .lock()
             .map(|s| s.resolved.app_id.clone())
+            .unwrap_or_default()
+    }
+
+    /// App id of the most recent real window focus ("" when
+    /// none since daemon start). Never cleared by a focus
+    /// loss; the last-resort "app a panel acts on" anchor.
+    fn last_app(&self) -> String {
+        self.shared
+            .lock()
+            .ok()
+            .and_then(|s| s.last_app.clone())
             .unwrap_or_default()
     }
 
@@ -2725,7 +2769,7 @@ impl TongsService {
             Ok(s) => s,
             Err(_) => return false,
         };
-        let Some(app) = switch_target_app(&sh.focused_app, &sh.resolved.app_id) else {
+        let Some(app) = switch_target_app(&sh.focused_app, &sh.resolved.app_id, &sh.last_app) else {
             return false;
         };
         if profile.is_empty() {
@@ -3070,6 +3114,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         guide_hold: XHold::default(),
         panel: String::new(),
         focused_app: None,
+        last_app: None,
         game_tdp: None,
         resolved: ResolvedState::default(),
         temp_override: None,
@@ -4126,6 +4171,7 @@ fn run_state() -> anyhow::Result<()> {
     // ResolvedApp property). Panels acting on "the focused
     // app" should target this, not focused_app.
     println!("resolved_app={}", get("ResolvedApp").unwrap_or_default());
+    println!("last_app={}", get("LastApp").unwrap_or_default());
     // Per-app profile resolution (Dec 29, 2026): the profile
     // in force for the focused window, its class and label,
     // and which ladder rung fired. Empty when the daemon is
@@ -4399,23 +4445,30 @@ mod tests {
 
     #[test]
     fn switch_target_app_prefers_live_focus_then_resolution() {
+        let none: Option<String> = None;
         // Live focus wins when there is one.
         assert_eq!(
-            switch_target_app(&Some("org.gnome.Loupe".into()), "org.blueak.iron"),
+            switch_target_app(&Some("org.gnome.Loupe".into()), "org.blueak.iron", &none),
             Some("org.gnome.Loupe".to_string())
         );
         // Panel holding the shell: no live focus, the
         // resolution's app is the target (the switcher
         // panel's own case).
         assert_eq!(
-            switch_target_app(&None, "org.gnome.Loupe"),
+            switch_target_app(&None, "org.gnome.Loupe", &none),
             Some("org.gnome.Loupe".to_string())
         );
-        // Nothing focused and nothing resolved: refuse.
-        assert_eq!(switch_target_app(&None, ""), None);
+        // Resolution already reset (bare desktop): the
+        // most recent real focus is the last-resort anchor.
+        assert_eq!(
+            switch_target_app(&None, "", &Some("org.gnome.Loupe".into())),
+            Some("org.gnome.Loupe".to_string())
+        );
+        // Nothing focused, resolved or remembered: refuse.
+        assert_eq!(switch_target_app(&None, "", &none), None);
         // An empty live focus string is no focus at all.
         assert_eq!(
-            switch_target_app(&Some(String::new()), "org.gnome.Loupe"),
+            switch_target_app(&Some(String::new()), "org.gnome.Loupe", &none),
             Some("org.gnome.Loupe".to_string())
         );
     }

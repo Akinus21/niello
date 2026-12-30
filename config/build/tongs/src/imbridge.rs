@@ -62,14 +62,34 @@ pub struct ImTracker {
 impl ImTracker {
     /// A net focus transition arrived. Returns `Some(show)` when
     /// the daemon should drive the OSK, `None` to leave it alone.
+    ///
+    /// `suppressed` is the Iron-overlay case (see
+    /// [`iron_overlay_open`]): the focused app has one of its
+    /// own pad-navigation overlays up, and the text claim comes
+    /// from the overlay's entry. The focus is recorded, never
+    /// shown for — and if a previous auto-owned show is still
+    /// up (the overlay opened over a focused page field), it is
+    /// taken down: the overlay, not the keyboard, owns the pad
+    /// now. A manual show is never touched, as everywhere else
+    /// in this tracker.
     pub fn on_focus(
         &mut self,
         focused: bool,
         shell_mode: bool,
         osk_shown: bool,
+        suppressed: bool,
     ) -> Option<bool> {
         if focused {
             self.active = true;
+            if suppressed {
+                if self.auto_shown {
+                    self.auto_shown = false;
+                    if osk_shown {
+                        return Some(false);
+                    }
+                }
+                return None;
+            }
             if shell_mode && !osk_shown {
                 self.auto_shown = true;
                 return Some(true);
@@ -108,6 +128,31 @@ impl ImTracker {
     pub fn auto_shown(&self) -> bool {
         self.auto_shown
     }
+}
+
+/// Whether Iron currently has a pad-navigation overlay up (its
+/// command palette, settings, or find bar). Iron keeps a
+/// per-surface marker file in `$XDG_RUNTIME_DIR` for each such
+/// overlay (`iron-overlay-<surface>`; the names are a matched
+/// pair with Iron's `overlay_marker` module) and removes it
+/// when the overlay closes. While any marker exists AND Iron
+/// is the focused app, text-input activations come from an
+/// overlay entry, not from a field the user means to type
+/// into, so auto-show is suppressed. Iron releases the
+/// settings marker while a settings field is being edited
+/// (its text sub-state), so genuine typing still shows the
+/// OSK exactly as before.
+pub fn iron_overlay_open(focused_app: Option<&str>) -> bool {
+    if focused_app != Some("org.blueak.iron") {
+        return false;
+    }
+    let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") else {
+        return false;
+    };
+    let base = std::path::Path::new(&dir);
+    ["palette", "settings", "find"]
+        .iter()
+        .any(|s| base.join(format!("iron-overlay-{s}")).exists())
 }
 
 // ── Wayland input-method thread ───────────────────────────────
@@ -269,11 +314,11 @@ mod tests {
     #[test]
     fn focus_in_shell_shows_and_blur_hides() {
         let mut t = ImTracker::default();
-        assert_eq!(t.on_focus(true, true, false), Some(true));
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
         assert!(t.active());
         assert!(t.auto_shown());
         t.note_transition(true, true);
-        assert_eq!(t.on_focus(false, true, true), Some(false));
+        assert_eq!(t.on_focus(false, true, true, false), Some(false));
         assert!(!t.auto_shown());
     }
 
@@ -282,52 +327,87 @@ mod tests {
         let mut t = ImTracker::default();
         // Field focuses while the OSK is already up manually:
         // the bridge must not claim ownership.
-        assert_eq!(t.on_focus(true, true, true), None);
+        assert_eq!(t.on_focus(true, true, true, false), None);
         assert!(!t.auto_shown());
-        assert_eq!(t.on_focus(false, true, true), None);
+        assert_eq!(t.on_focus(false, true, true, false), None);
     }
 
     #[test]
     fn manual_hide_while_focused_sticks() {
         let mut t = ImTracker::default();
-        assert_eq!(t.on_focus(true, true, false), Some(true));
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
         t.note_transition(true, true);
         // User dismisses the OSK by hand mid-focus.
         t.note_transition(false, false);
         assert!(!t.auto_shown());
         // The eventual blur has nothing to do.
-        assert_eq!(t.on_focus(false, true, false), None);
+        assert_eq!(t.on_focus(false, true, false, false), None);
     }
 
     #[test]
     fn manual_show_takes_ownership_from_auto() {
         let mut t = ImTracker::default();
-        assert_eq!(t.on_focus(true, true, false), Some(true));
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
         t.note_transition(true, true);
         // Any manual transition (here a re-show via toggle off/on
         // collapses to the hide) revokes ownership.
         t.note_transition(false, false);
         assert!(!t.auto_shown());
-        assert_eq!(t.on_focus(false, true, false), None);
+        assert_eq!(t.on_focus(false, true, false, false), None);
     }
 
     #[test]
     fn game_mode_focus_is_recorded_never_shown() {
         let mut t = ImTracker::default();
-        assert_eq!(t.on_focus(true, false, false), None);
+        assert_eq!(t.on_focus(true, false, false, false), None);
         assert!(t.active());
         assert!(!t.auto_shown());
-        assert_eq!(t.on_focus(false, false, false), None);
+        assert_eq!(t.on_focus(false, false, false, false), None);
+    }
+
+    #[test]
+    fn suppressed_focus_is_recorded_never_shown() {
+        let mut t = ImTracker::default();
+        // An Iron overlay's entry claims text input: no show.
+        assert_eq!(t.on_focus(true, true, false, true), None);
+        assert!(t.active());
+        assert!(!t.auto_shown());
+        // The overlay closes and focus returns to a real field:
+        // the next activation is unsuppressed and shows.
+        assert_eq!(t.on_focus(false, true, false, true), None);
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
+    }
+
+    #[test]
+    fn suppressed_focus_takes_down_an_auto_owned_show() {
+        let mut t = ImTracker::default();
+        // Page field focused: the bridge showed the OSK.
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
+        t.note_transition(true, true);
+        // The palette opens over it: its entry's activation is
+        // suppressed, and the auto-owned show comes down — the
+        // overlay owns the pad now.
+        assert_eq!(t.on_focus(true, true, true, true), Some(false));
+        assert!(!t.auto_shown());
+    }
+
+    #[test]
+    fn suppressed_focus_never_touches_a_manual_show() {
+        let mut t = ImTracker::default();
+        // OSK up manually before the overlay opened.
+        assert_eq!(t.on_focus(true, true, true, true), None);
+        assert!(!t.auto_shown());
+        assert_eq!(t.on_focus(false, true, true, true), None);
     }
 
     #[test]
     fn refocus_after_blur_shows_again() {
         let mut t = ImTracker::default();
-        assert_eq!(t.on_focus(true, true, false), Some(true));
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
         t.note_transition(true, true);
-        assert_eq!(t.on_focus(false, true, true), Some(false));
+        assert_eq!(t.on_focus(false, true, true, false), Some(false));
         t.note_transition(false, true);
-        assert_eq!(t.on_focus(true, true, false), Some(true));
+        assert_eq!(t.on_focus(true, true, false, false), Some(true));
     }
 
     #[test]

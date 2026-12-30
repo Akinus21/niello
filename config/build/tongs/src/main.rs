@@ -3048,10 +3048,19 @@ async fn run_daemon() -> anyhow::Result<()> {
                         let action = match im_shared.lock() {
                             Ok(mut sh) => {
                                 let shell = sh.mode == Mode::Shell;
+                                // Iron's own overlays (palette,
+                                // settings, find) own the pad
+                                // while they are up: their entry's
+                                // text claim must not auto-show
+                                // the OSK over them.
+                                let suppressed = tongs::imbridge::iron_overlay_open(
+                                    sh.focused_app.as_deref(),
+                                );
                                 sh.im.on_focus(
                                     ev == tongs::imbridge::ImFocusEvent::Activated,
                                     shell,
                                     osk_shown(),
+                                    suppressed,
                                 )
                             }
                             Err(_) => None,

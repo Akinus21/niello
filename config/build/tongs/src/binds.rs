@@ -7,9 +7,12 @@
 //!   - read/edit of the effective niello-shell profile's mappings,
 //!     persisted as a user profile that shadows the shipped one,
 //!   - a capture profile for press-to-capture assignment: every
-//!     control mapped to a unique DBus capability (cap_<id>) so
-//!     the daemon learns which physical control was pressed while
-//!     nothing reaches any application.
+//!     capturable control mapped to a unique InputPlumber
+//!     vocabulary name (CAPTURE_EVENTS) so the daemon learns
+//!     which physical control was pressed while nothing reaches
+//!     any application. (It originally used custom cap_<id>
+//!     names, which InputPlumber cannot emit; see the capture
+//!     section below.)
 //!
 //! Profile files are YAML. Edits go through serde_yaml::Value so
 //! everything the surface does not manage survives untouched

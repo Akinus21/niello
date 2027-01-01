@@ -217,7 +217,7 @@ mapping:
   # vocabulary reaches a daemon. So the pointer is a plain
   # mouse again, Tongs cannot observe its position, and RT
   # always presses the highlighted key. R3 scrolls up, as in
-  # the shell profile. L3 is unmapped in this profile.
+  # the shell profile.
   - name: Joystick Mouse
     source_event:
       gamepad:
@@ -235,3 +235,16 @@ mapping:
       - mouse:
           wheel:
             direction: up
+  # L3 keeps its shell meaning while the OSK is up (Jan 1,
+  # 2027): Tongs' ui_l3 split — a tap closes the focused
+  # window (the app under the OSK; the OSK itself is a layer
+  # surface, not a niri window), a hold enters the keys
+  # layer, latent under this profile until the OSK hides.
+  # Unmapped before, an L3 tap with the OSK up was dead even
+  # where the base profile's L3 worked.
+  - name: L3
+    source_event:
+      gamepad:
+        button: LeftStick
+    target_events:
+      - dbus: ui_l3

@@ -200,3 +200,9 @@ mapping:
       - mouse:
           wheel:
             direction: up
+  - name: L3
+    source_event:
+      gamepad:
+        button: LeftStick
+    target_events:
+      - dbus: ui_l3

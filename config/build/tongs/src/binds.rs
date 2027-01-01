@@ -1013,9 +1013,17 @@ mod tests {
                 mapped += 1;
             }
         }
-        // The shipped profile maps everything except L3.
-        assert_eq!(mapped, CONTROLS.len() - 1);
-        assert!(binding_of(&doc, control("left_stick_click").unwrap()).is_empty());
+        // The shipped profile maps every control, L3
+        // included (ui_l3: tap closes the window, hold
+        // enters the keys layer). L3 was missing until
+        // Jan 1, 2027 and survived only in on-device user
+        // copies; this assertion is the tripwire against
+        // it going missing again.
+        assert_eq!(mapped, CONTROLS.len());
+        assert_eq!(
+            binding_spec(&binding_of(&doc, control("left_stick_click").unwrap())),
+            "dbus:ui_l3"
+        );
     }
 
     #[test]

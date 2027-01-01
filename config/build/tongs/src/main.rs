@@ -1225,6 +1225,14 @@ impl XHold {
         self.fired = false;
     }
 
+    /// True between a press and its release. The ui_layer
+    /// router uses it to send a release to the L3 split when
+    /// the matching press armed it, even if the layer index
+    /// has since moved (the hold itself entered layer 1).
+    fn is_armed(&self) -> bool {
+        self.pressed_at.is_some()
+    }
+
     /// Timer poll while held: returns true exactly once, at the
     /// first poll at or past the threshold.
     fn poll(&mut self, now: Instant) -> bool {
@@ -1559,48 +1567,67 @@ fn handle_pad_osk_event(
 /// layer and swallows the release. Shell mode only.
 fn handle_l3_action(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, value: f64) {
     if value >= 0.5 {
-        let armed = match shared.lock() {
-            Ok(mut sh) if sh.mode == Mode::Shell => {
-                sh.l3_hold.press(Instant::now());
-                true
-            }
-            _ => false,
-        };
-        if armed {
-            let shared = shared.clone();
-            let signal = signal.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(X_HOLD_THRESHOLD);
-                let (fired, entered) = match shared.lock() {
-                    Ok(mut sh) => {
-                        let past = sh.mode == Mode::Shell && sh.l3_hold.poll(Instant::now());
-                        let entered = past && sh.layer == 0;
-                        if entered {
-                            sh.layer = 1;
-                        }
-                        (past && sh.layer != 0, entered)
-                    }
-                    Err(_) => (false, false),
-                };
-                if fired {
-                    eprintln!("tongs: keys layer: on (L3 hold)");
-                    signal.bump();
-                    if entered {
-                        announce_layer(1);
-                    }
-                }
-            });
-        }
+        l3_press(shared, signal);
     } else {
-        let (release, in_shell) = match shared.lock() {
-            Ok(mut sh) => (sh.l3_hold.release(), sh.mode == Mode::Shell),
-            Err(_) => (None, false),
-        };
-        if in_shell && release == Some(XRelease::Tap) {
-            match NiriClient::from_env().and_then(|n| n.close_window(None)) {
-                Ok(()) => eprintln!("tongs: bind action: niri:CloseWindow fired (L3 tap)"),
-                Err(e) => eprintln!("tongs: L3 tap close-window failed: {e}"),
+        l3_release(shared);
+    }
+}
+
+/// The press half of the L3 split: record the press and spawn
+/// the threshold timer that enters the keys layer on a hold.
+/// Shared by ui_l3 (the shell and OSK profiles' L3) and by
+/// ui_layer at layer 0 (the keys scheme's L3 when that scheme
+/// is the resolved base — Iron, Hearth): one physical button
+/// and one hold state, so a press/release pair split across a
+/// profile swap (the OSK showing mid-press, say) still
+/// resolves as a single gesture.
+fn l3_press(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>) {
+    let armed = match shared.lock() {
+        Ok(mut sh) if sh.mode == Mode::Shell => {
+            sh.l3_hold.press(Instant::now());
+            true
+        }
+        _ => false,
+    };
+    if armed {
+        let shared = shared.clone();
+        let signal = signal.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(X_HOLD_THRESHOLD);
+            let (fired, entered) = match shared.lock() {
+                Ok(mut sh) => {
+                    let past = sh.mode == Mode::Shell && sh.l3_hold.poll(Instant::now());
+                    let entered = past && sh.layer == 0;
+                    if entered {
+                        sh.layer = 1;
+                    }
+                    (past && sh.layer != 0, entered)
+                }
+                Err(_) => (false, false),
+            };
+            if fired {
+                eprintln!("tongs: keys layer: on (L3 hold)");
+                signal.bump();
+                if entered {
+                    announce_layer(1);
+                }
             }
+        });
+    }
+}
+
+/// The release half of the L3 split: a release under the hold
+/// threshold closes the focused window (niri CloseWindow); a
+/// release after the hold fired is swallowed.
+fn l3_release(shared: &Arc<Mutex<Shared>>) {
+    let (release, in_shell) = match shared.lock() {
+        Ok(mut sh) => (sh.l3_hold.release(), sh.mode == Mode::Shell),
+        Err(_) => (None, false),
+    };
+    if in_shell && release == Some(XRelease::Tap) {
+        match NiriClient::from_env().and_then(|n| n.close_window(None)) {
+            Ok(()) => eprintln!("tongs: bind action: niri:CloseWindow fired (L3 tap)"),
+            Err(e) => eprintln!("tongs: L3 tap close-window failed: {e}"),
         }
     }
 }
@@ -1674,6 +1701,52 @@ fn handle_guide_event(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, va
 /// the InputPlumber watcher and by the OskEvent D-Bus
 /// verification hook, so the layer path can be exercised
 /// without a physical pad.
+///
+/// ui_layer at layer 0 is NOT an exit — there is no layer to
+/// leave. It is a base profile's L3 (the keys scheme serving
+/// as an app's base, e.g. Iron; Hearth likewise), so it takes
+/// the shell L3's tap/hold split instead: tap closes the
+/// focused window, hold enters layer 1 (l3_press/l3_release,
+/// the same shared hold state ui_l3 uses). Before this, a
+/// ui_layer press at layer 0 resolved to nothing, so the
+/// pad's close-window binding was dead in exactly the apps
+/// whose base is the keys scheme (Gabriel, Jan 1, 2027: L3
+/// in Iron cycled the OSK and profiles and closed nothing).
+/// At layer >= 1 ui_layer keeps its meaning: exit on press.
+
+/// What one ui_layer event should do, decided purely from
+/// the press/release edge, the current layer index, and
+/// whether the shared L3 hold is armed. A release pairs with
+/// the press that armed the hold, wherever the layer index
+/// sits by then (the hold itself may have entered layer 1);
+/// an unarmed release is an exit press's other half and does
+/// nothing, as releases always did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UiLayerRoute {
+    /// Press at base: arm the L3 tap/hold split.
+    BasePress,
+    /// Release with the hold armed: resolve the split.
+    BaseRelease,
+    /// Press inside an excursion: exit to base (handled by
+    /// the caller's original path).
+    Exit,
+    /// Release with nothing armed: consume, do nothing.
+    Nothing,
+}
+
+fn ui_layer_route(value: f64, layer: u8, hold_armed: bool) -> UiLayerRoute {
+    if value >= 0.5 {
+        if layer == 0 {
+            UiLayerRoute::BasePress
+        } else {
+            UiLayerRoute::Exit
+        }
+    } else if hold_armed {
+        UiLayerRoute::BaseRelease
+    } else {
+        UiLayerRoute::Nothing
+    }
+}
 fn handle_layer_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
@@ -1682,6 +1755,24 @@ fn handle_layer_event(
 ) -> bool {
     if event != "ui_layer" && event != "ui_layer_next" {
         return false;
+    }
+    if event == "ui_layer" {
+        let (layer, armed) = match shared.lock() {
+            Ok(sh) => (sh.layer, sh.l3_hold.is_armed()),
+            Err(_) => (0, false),
+        };
+        match ui_layer_route(value, layer, armed) {
+            UiLayerRoute::BasePress => {
+                l3_press(shared, signal);
+                return true;
+            }
+            UiLayerRoute::BaseRelease => {
+                l3_release(shared);
+                return true;
+            }
+            UiLayerRoute::Nothing => return true,
+            UiLayerRoute::Exit => {}
+        }
     }
     if value >= 0.5 {
         let changed_to = match shared.lock() {
@@ -5545,6 +5636,41 @@ mod tests {
         assert!(hold.poll(t0 + X_HOLD_THRESHOLD));
         assert!(!hold.poll(t0 + X_HOLD_THRESHOLD + Duration::from_millis(50)));
         assert_eq!(hold.release(), Some(XRelease::Swallow));
+    }
+
+    #[test]
+    fn ui_layer_at_base_takes_the_l3_split() {
+        // The Jan 1, 2027 defect: in a keys-scheme base
+        // (Iron), L3 emits ui_layer, and at layer 0 that used
+        // to resolve to nothing — no close, ever. The route
+        // now sends a base press/release pair through the L3
+        // tap/hold split, while an excursion keeps exit.
+        assert_eq!(ui_layer_route(1.0, 0, false), UiLayerRoute::BasePress);
+        assert_eq!(ui_layer_route(1.0, 0, true), UiLayerRoute::BasePress);
+        assert_eq!(ui_layer_route(0.0, 0, true), UiLayerRoute::BaseRelease);
+        // The hold entered layer 1 before the release: the
+        // release still pairs with its press.
+        assert_eq!(ui_layer_route(0.0, 1, true), UiLayerRoute::BaseRelease);
+        assert_eq!(ui_layer_route(1.0, 1, false), UiLayerRoute::Exit);
+        assert_eq!(ui_layer_route(1.0, 4, false), UiLayerRoute::Exit);
+        // An exit press's release arms nothing and fires
+        // nothing.
+        assert_eq!(ui_layer_route(0.0, 0, false), UiLayerRoute::Nothing);
+        assert_eq!(ui_layer_route(0.0, 3, false), UiLayerRoute::Nothing);
+    }
+
+    #[test]
+    fn l3_hold_armed_between_press_and_release() {
+        let t0 = Instant::now();
+        let mut hold = XHold::default();
+        assert!(!hold.is_armed());
+        hold.press(t0);
+        assert!(hold.is_armed());
+        assert_eq!(hold.release(), Some(XRelease::Tap));
+        assert!(!hold.is_armed());
+        // A release with no press is not armed and yields
+        // nothing.
+        assert_eq!(hold.release(), None);
     }
 
     #[test]

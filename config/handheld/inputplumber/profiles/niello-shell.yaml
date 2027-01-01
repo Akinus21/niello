@@ -220,3 +220,15 @@ mapping:
       - mouse:
           wheel:
             direction: up
+  # L3 is the shell's close/layer key (spec 8.8): Tongs
+  # splits dbus ui_l3 by duration — tap closes the focused
+  # window, hold enters the keys layer. This block was
+  # missing from the shipped profile and only existed in
+  # the on-device user copy (Jan 1, 2027); a fresh image
+  # would have had a dead L3 in the shell itself.
+  - name: L3
+    source_event:
+      gamepad:
+        button: LeftStick
+    target_events:
+      - dbus: ui_l3

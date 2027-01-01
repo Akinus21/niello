@@ -397,6 +397,12 @@ RUN flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.
     com.ranfdev.DistroShelf \
     org.gnome.DejaDup \
     org.equicord.equibop
+# Bazaar is Niello's built-in Flatpak manager on EVERY variant
+# (Gabriel, Dec 31, 2026). It sits in the shared list above, before
+# any variant block, and no variant block removes Flatpaks — assert
+# it anyway, in the HANDHELD block's prove-it idiom, so a future edit
+# to the list cannot silently drop the store itself.
+RUN test -d /var/lib/flatpak/app/io.github.kolunmi.Bazaar || { echo "ERROR: Bazaar (io.github.kolunmi.Bazaar) missing from the system Flatpak installation" >&2; exit 1; }
 # NOTE: "extra-data" flatpaks are deliberately NOT baked in here.
 # Apps like com.spotify.Client and com.visualstudio.code deliver
 # their payload via an apply_extra script that runs in a bubblewrap

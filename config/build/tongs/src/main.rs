@@ -619,7 +619,23 @@ fn exec_osk_effects(effects: Vec<Effect>, extent: (u32, u32)) {
         match e {
             Effect::MoveTo(x, y) => tongs::vpointer::move_to(extent, x, y),
             Effect::Click => tongs::vpointer::click(),
+            Effect::WindowClick(x, y) => {
+                // The witness covers that region: the click
+                // goes through its punch-and-replay so the
+                // window beneath receives it at the pointer's
+                // real position (spec 3.4 T3/T4).
+                if !tongs::witness::replay_click(x, y) {
+                    eprintln!(
+                        "tongs: osk: window click at ({x:.0},{y:.0}) not replayed \
+                         (witness not mapped)"
+                    );
+                }
+            }
             Effect::Key(k) => send_key(k),
+            Effect::Osd(text) => {
+                eprintln!("tongs: osk: osd: {text}");
+                noctalia_msg(&["osd-show", "osk", text]);
+            }
         }
     }
 }
@@ -651,19 +667,20 @@ fn osk_set_src(
     }
     if show {
         set_osk(true);
-        let height = shared
+        let (height, dock_top) = shared
             .lock()
-            .map(|s| s.osk_height)
-            .unwrap_or(tongs::osk::DEFAULT_OSK_HEIGHT);
+            .map(|s| (s.osk_height, s.osk.dock_top()))
+            .unwrap_or((tongs::osk::DEFAULT_OSK_HEIGHT, false));
         let (rect, extent) = match NiriClient::from_env()
             .and_then(|n| n.outputs())
             .ok()
-            .and_then(|o| tongs::osk::osk_rect(&o, height))
+            .and_then(|o| tongs::osk::osk_rect(&o, height, dock_top))
         {
             Some((r, size)) => (Some(r), size),
             None => (None, (0, 0)),
         };
         let probe_ok = rect.is_some() && tongs::vpointer::probe(extent);
+        let witness_rect = rect;
         let (effects, engaged, gen) = match shared.lock() {
             Ok(mut sh) => {
                 sh.osk_extent = extent;
@@ -685,6 +702,16 @@ fn osk_set_src(
             if engaged { "engaged" } else { "off (probe or outputs)" }
         );
         exec_osk_effects(effects, extent);
+        // The pointer witness maps for exactly this show's
+        // lifetime (spec 3.3 S1): it is what makes the
+        // pointer's position over the app region — and with
+        // it, position-routed RT — real. If it cannot map,
+        // no events arrive and the model degrades to the
+        // cell on its own (the witness thread journals its
+        // own failures).
+        if let Some(r) = witness_rect {
+            tongs::witness::show(r, extent);
+        }
         // The hop just issued cannot be trusted: it is sent
         // before the reconciler's InputPlumber profile swap
         // (measured at ~140 ms after the show) and before
@@ -704,6 +731,7 @@ fn osk_set_src(
         }
     } else {
         set_osk(false);
+        tongs::witness::hide();
         if let Ok(mut sh) = shared.lock() {
             sh.osk_gen += 1;
             sh.osk.on_hide();
@@ -1023,8 +1051,8 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
 /// every event; each gates itself — the model on step mode,
 /// the engine on the ticker's arbitration gate — so the
 /// stream has exactly one live consumer at a time.
-/// The focus-flip toast machinery below stays wired but
-/// inert: focus no longer flips (see osk.rs OskFocus).
+/// The focus-flip toast machinery below fires on the flips
+/// the witness-era state machine makes (see osk.rs OskFocus).
 fn handle_osk_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
@@ -1067,7 +1095,7 @@ fn handle_osk_event(
                 }
                 "ui_osk_shift" => {
                     if sh.osk.shot_edge(Shot::Shift, value) {
-                        sh.osk.shift()
+                        sh.osk.shift(now)
                     } else {
                         Vec::new()
                     }
@@ -1136,6 +1164,44 @@ fn handle_osk_event(
     // modelled layers); bump so the reconciler restores the
     // layer/mode profile even though the OSK is still up.
     signal.bump();
+}
+
+/// One observation from the pointer witness (witness.rs):
+/// feed it to the OSK model. Motion only updates the tracked
+/// position (it never flips focus, spec 3.4 T13/T14); a press
+/// or tap the witness already replayed into the window flips
+/// logical focus to Window, with the same transition-only
+/// toast as the pad path.
+fn handle_witness_event(shared: &Arc<Mutex<Shared>>, event: tongs::witness::WitnessEvent) {
+    use tongs::witness::WitnessEvent;
+    let now = Instant::now();
+    match event {
+        WitnessEvent::Moved(x, y) => {
+            if let Ok(mut sh) = shared.lock() {
+                sh.osk.pointer_moved((x, y), now);
+            }
+        }
+        WitnessEvent::Left(x, y) => {
+            if let Ok(mut sh) = shared.lock() {
+                sh.osk.pointer_crossed((x, y), now);
+            }
+        }
+        WitnessEvent::Pressed(x, y) | WitnessEvent::TouchTap(x, y) => {
+            let flip = match shared.lock() {
+                Ok(mut sh) => {
+                    let before = sh.osk.focus();
+                    sh.osk.witness_pressed((x, y));
+                    let after = sh.osk.focus();
+                    (after != before).then_some(after)
+                }
+                Err(_) => None,
+            };
+            if let Some(focus) = flip {
+                eprintln!("tongs: osk: focus -> window (witness press)");
+                announce_osk_focus(focus);
+            }
+        }
+    }
 }
 
 /// Route one pad event into the OSK machinery: ui_action (X),
@@ -1547,6 +1613,9 @@ struct Shared {
     /// tongs.toml; default on). When off, the bridge thread
     /// is never spawned and the OSK is manual-only.
     osk_auto_show: bool,
+    /// Whether auto-show is suppressed while a physical
+    /// keyboard is attached ([osk] suppress_kb; default on).
+    osk_suppress_kb: bool,
     /// Keys layer index (spec 8.8, Dec 28, 2026): 0 is the
     /// base shell profile; 1..=MAX_LAYER are the keys layers.
     /// While the mode is Shell, the reconciler holds
@@ -3034,6 +3103,11 @@ impl TongsService {
                 if open { "open" } else { "closed" },
                 name
             );
+            // The witness must not sit under a panel
+            // intercepting its clicks (spec 3.4): it unmaps
+            // while any panel is held and remaps on close if
+            // the OSK is still shown.
+            tongs::witness::set_panel_open(open);
             self.recon.bump();
         }
     }
@@ -3268,6 +3342,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         osk_height: load_overrides().osk_height(),
         im: tongs::imbridge::ImTracker::default(),
         osk_auto_show: load_overrides().osk_auto_show(),
+        osk_suppress_kb: load_overrides().osk_suppress_kb(),
         osk_gen: 0,
         layer: 0,
         game_dualsense: false,
@@ -3351,13 +3426,26 @@ async fn run_daemon() -> anyhow::Result<()> {
                                 // settings, find) own the pad
                                 // while they are up: their entry's
                                 // text claim must not auto-show
-                                // the OSK over them.
-                                let suppressed = tongs::imbridge::iron_overlay_open();
+                                // the OSK over them. A physical
+                                // keyboard attached suppresses
+                                // auto-show the same way (spec
+                                // 3.7): with real keys present the
+                                // OSK is a nuisance, and manual
+                                // summon still works.
+                                let suppressed = tongs::imbridge::iron_overlay_open()
+                                    || (sh.osk_suppress_kb
+                                        && tongs::kbdetect::physical_keyboard_present());
+                                // T9: a blur while the pad is in
+                                // the Window state converts an
+                                // auto-owned show to manual
+                                // instead of hiding it.
+                                let in_window = sh.osk.focus() == OskFocus::Window;
                                 sh.im.on_focus(
                                     ev == tongs::imbridge::ImFocusEvent::Activated,
                                     shell,
                                     osk_shown(),
                                     suppressed,
+                                    in_window,
                                 )
                             }
                             Err(_) => None,
@@ -3374,6 +3462,39 @@ async fn run_daemon() -> anyhow::Result<()> {
                 })
                 .expect("spawn im glue thread");
         }
+    }
+    // Pointer witness + dead reckoning (replication spec
+    // 3.3): the witness thread owns a layer-shell surface for
+    // the OSK's lifetime and streams compositor-truth pointer
+    // positions; the reckoning thread streams InputPlumber
+    // mouse deltas for the witness-blind OSK rectangle. Both
+    // feed the OSK model and nothing else — the model owns
+    // every routing decision.
+    {
+        let (wit_tx, wit_rx) = std::sync::mpsc::channel::<tongs::witness::WitnessEvent>();
+        tongs::witness::init(wit_tx);
+        let wit_shared = tick_shared.clone();
+        std::thread::Builder::new()
+            .name("tongs-witness-glue".into())
+            .spawn(move || {
+                while let Ok(ev) = wit_rx.recv() {
+                    handle_witness_event(&wit_shared, ev);
+                }
+            })
+            .expect("spawn witness glue thread");
+        let (dr_tx, dr_rx) = std::sync::mpsc::channel::<(f64, f64)>();
+        tongs::pointerdr::spawn(dr_tx);
+        let dr_shared = tick_shared.clone();
+        std::thread::Builder::new()
+            .name("tongs-pointerdr-glue".into())
+            .spawn(move || {
+                while let Ok((dx, dy)) = dr_rx.recv() {
+                    if let Ok(mut sh) = dr_shared.lock() {
+                        sh.osk.pointer_drift(dx, dy, Instant::now());
+                    }
+                }
+            })
+            .expect("spawn pointerdr glue thread");
     }
     // OSK repeat ticker (spec 6.7 amendment): drives the model's
     // hold-to-repeat timers (stick stepping at its proportional

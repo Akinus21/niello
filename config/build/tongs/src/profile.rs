@@ -267,7 +267,7 @@ pub fn plan_tdp_transition(
 
 /// OSK settings (spec 6.7.3): the pinned wvkbd height, shared
 /// by the wvkbd unit's `-L` flag and Tongs' grid model. In
-/// tongs.toml as `[osk] height = 132`.
+/// tongs.toml as `[osk] height = 216` (the shipped default).
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct OskSettings {
@@ -276,6 +276,12 @@ pub struct OskSettings {
     /// input-method bridge). In tongs.toml as
     /// `[osk] auto_show = false` to disable; default on.
     pub auto_show: Option<bool>,
+    /// Suppress auto-show while a physical keyboard is
+    /// attached (kbdetect.rs; the SteamOS feature request
+    /// Valve never shipped). In tongs.toml as
+    /// `[osk] suppress_kb = false` to disable; default on.
+    /// Manual summon is never suppressed.
+    pub suppress_kb: Option<bool>,
 }
 
 /// Hardware preferences (spec 9.1/9.4): the user's chosen
@@ -333,6 +339,7 @@ pub struct OverrideTable {
     profiles_meta: BTreeMap<String, ProfileMeta>,
     osk_height: Option<u32>,
     osk_auto_show: Option<bool>,
+    osk_suppress_kb: Option<bool>,
     hardware: HardwareSettings,
     perf: PerfSettings,
 }
@@ -457,6 +464,9 @@ impl OverrideTable {
                 if parsed.osk.auto_show.is_some() {
                     table.osk_auto_show = parsed.osk.auto_show;
                 }
+                if parsed.osk.suppress_kb.is_some() {
+                    table.osk_suppress_kb = parsed.osk.suppress_kb;
+                }
                 if parsed.hardware.charge_limit.is_some() {
                     table.hardware.charge_limit = parsed.hardware.charge_limit;
                 }
@@ -536,6 +546,7 @@ impl OverrideTable {
             profiles_meta: parsed.profiles,
             osk_height: parsed.osk.height,
             osk_auto_show: parsed.osk.auto_show,
+            osk_suppress_kb: parsed.osk.suppress_kb,
             hardware: parsed.hardware,
             perf: parsed.perf,
             ..Default::default()
@@ -564,6 +575,13 @@ impl OverrideTable {
     /// text focus: the [osk] setting when configured, else on.
     pub fn osk_auto_show(&self) -> bool {
         self.osk_auto_show.unwrap_or(true)
+    }
+
+    /// Whether auto-show is suppressed while a physical
+    /// keyboard is attached: the [osk] setting when
+    /// configured, else on.
+    pub fn osk_suppress_kb(&self) -> bool {
+        self.osk_suppress_kb.unwrap_or(true)
     }
 }
 
@@ -759,6 +777,14 @@ pointer_sensitivity = 1.5
         assert!(!t.osk_auto_show());
         let t = OverrideTable::from_toml_str("[osk]\nauto_show = true\n").unwrap();
         assert!(t.osk_auto_show());
+    }
+
+    #[test]
+    fn osk_suppress_kb_defaults_on_and_overrides() {
+        let t = OverrideTable::from_toml_str("").unwrap();
+        assert!(t.osk_suppress_kb());
+        let t = OverrideTable::from_toml_str("[osk]\nsuppress_kb = false\n").unwrap();
+        assert!(!t.osk_suppress_kb());
     }
 
     #[test]

@@ -22,12 +22,16 @@
 
 use std::time::{Duration, Instant};
 
-/// Pinned OSK height in layer-surface (logical) pixels: 110
-/// percent of wvkbd's upstream landscape default of 120
-/// (Gabriel, Dec 24, 2026; spec 6.7.3). The same value is
-/// passed to wvkbd as `-L 132`; a user may override it with
-/// `[osk] height` in tongs.toml.
-pub const DEFAULT_OSK_HEIGHT: u32 = 132;
+/// Pinned OSK height in layer-surface (logical) pixels.
+/// Originally 132 (110 percent of wvkbd's upstream landscape
+/// default of 120; Gabriel, Dec 24, 2026; spec 6.7.3). Raised
+/// to 216 (~30 percent of the 720-tall panel) by decision D3
+/// of the Steam-OSK replication spec (Dec 31, 2026): rows
+/// grow from 33 to 54 logical px, which hover-follow and
+/// touch both need, while 70 percent of the app stays
+/// visible. The same value is passed to wvkbd as `-L 216`;
+/// a user may override it with `[osk] height` in tongs.toml.
+pub const DEFAULT_OSK_HEIGHT: u32 = 216;
 
 /// Hold-to-repeat cadence (spec 6.7.5): a held X (or a caret
 /// bumper) first repeats after 400 ms, then every 150 ms
@@ -36,6 +40,11 @@ pub const DEFAULT_OSK_HEIGHT: u32 = 132;
 /// below replaced it.)
 pub const REPEAT_DELAY: Duration = Duration::from_millis(400);
 pub const REPEAT_INTERVAL: Duration = Duration::from_millis(150);
+
+/// LT double-tap window for the Caps latch (replication spec
+/// 3.7): a second LT press within this window of the first
+/// latches Caps instead of re-arming one-shot Shift.
+pub const CAPS_DOUBLE_TAP: Duration = Duration::from_millis(350);
 
 /// Left-stick stepping (Gabriel, Dec 29, 2026): the stick is
 /// the OSK's only navigator. A direction engages at
@@ -67,29 +76,66 @@ pub fn stick_interval(deflection: f64) -> Duration {
     Duration::from_secs_f64(slow + (fast - slow) * frac)
 }
 
-/// Logical focus while the OSK is up. This began (Dec 29,
-/// 2026) as a two-state design: Keyboard (RT presses the
-/// highlighted key) and App (RT is a plain click at the
-/// pointer's actual position), flipped by step input and by
-/// where RT landed. The App half was WITHDRAWN the same day,
-/// when the physical pad path was finally traced end to end:
+/// Logical focus while the OSK is up (spec 3.4 of the
+/// Steam-OSK replication spec, Dec 31, 2026): Keyboard (RT
+/// presses the highlighted key) and Window (RT is a plain
+/// click at the pointer's actual position in the app), flipped
+/// by commit-class events only — an RT press, a stick step, a
+/// witness-observed click in the app region. Motion never
+/// flips it.
+///
+/// History: this began (Dec 29, 2026) as exactly this design,
+/// and the Window half was WITHDRAWN the same day when the
+/// physical pad path was finally traced end to end:
 /// InputPlumber 0.86.1 cannot deliver axis values to a daemon
 /// under custom event names (see stick_event's note), so the
 /// right stick's deflections never reached the model, the
 /// model could not know where the pointer was, and position-
-/// based RT routing was unfounded on real hardware. The right
-/// stick is InputPlumber's relative mouse again (the profile
-/// maps it to mouse motion, as it did before the flip), and
-/// RT always presses the highlighted key. The enum and the
-/// daemon's flip toast remain, with App unreachable, so the
-/// routing can return if a real pointer-position source ever
-/// exists; the profile precedence (capture > osk > keys layer
-/// > mode) is untouched either way.
+/// based RT routing was unfounded on real hardware. It returns
+/// now because a position source that physically exists was
+/// proven on the Ally (Phase 0 spike, Dec 31, 2026): the
+/// pointer-witness layer surface (witness.rs) reports the
+/// compositor's own pointer position over the app region and
+/// capture-replays clicks through it, and dead reckoning
+/// (pointerdr.rs) covers the witness-blind OSK rectangle.
+/// Where no routing-grade position exists for a press, the
+/// model degrades to the cell (see confirm_press), never to a
+/// stale position. The profile precedence (capture > osk >
+/// keys layer > mode) is untouched either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OskFocus {
     #[default]
     Keyboard,
-    App,
+    Window,
+}
+
+/// How the model knows where the pointer is. Routing-grade
+/// sources (Witness, Hop, Drift, Surface) may decide an RT
+/// press by position; a boundary Crossing alone may not —
+/// inside the OSK rectangle it is only the point where the
+/// pointer entered, and the key under the real pointer can be
+/// any key past it (spec 3.12's degraded intermediate: with no
+/// live in-rect source, in-rect commits press the cell).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerSource {
+    #[default]
+    Unknown,
+    /// A hop the model itself issued (show, step, side trip):
+    /// the pointer rests exactly on the cell.
+    Hop,
+    /// The witness surface's compositor-reported position over
+    /// the app region: exact, but blind inside the OSK rect.
+    Witness,
+    /// The witness's last position as the pointer crossed out
+    /// of the app region into the OSK rectangle: exact at the
+    /// boundary, stale beyond it.
+    Crossing,
+    /// Dead reckoning inside the OSK rectangle (pointerdr.rs),
+    /// re-synced at every witness crossing and model hop.
+    Drift,
+    /// The Phase 3 keyboard surface's own hover report: exact
+    /// inside the rectangle (retires Drift when it lands).
+    Surface,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,8 +291,16 @@ pub enum Effect {
     MoveTo(f64, f64),
     /// Left-click at the resting pointer position.
     Click,
+    /// A click owed to the window at an absolute position:
+    /// the witness surface covers that region, so the daemon
+    /// routes this through the witness's punch-and-replay
+    /// (witness.rs) rather than clicking the resting pointer.
+    WindowClick(f64, f64),
     /// Synthesize a key (wtype keysym name).
     Key(&'static str),
+    /// Show a short OSD toast (the daemon routes it to
+    /// Noctalia's osd-show, the focus-flip path).
+    Osd(&'static str),
 }
 
 fn row_total(row: &[KeyDef]) -> u32 {
@@ -264,6 +318,23 @@ fn centre_frac(row: &[KeyDef], idx: usize) -> f64 {
     let kd = &row[idx];
     (key_offset(row, idx) as f64 + kd.width as f64 / 2.0) / row_total(row) as f64
 }
+
+/// Start and end of key `idx`'s span within its row, as
+/// fractions of the row's total width.
+fn key_span(row: &[KeyDef], idx: usize) -> (f64, f64) {
+    let total = row_total(row) as f64;
+    let start = key_offset(row, idx) as f64 / total;
+    let end = (key_offset(row, idx) + row[idx].width) as f64 / total;
+    (start, end)
+}
+
+/// Dwell required before a pointer-follow candidate sitting
+/// within the hysteresis margin of a key border becomes the
+/// cell (spec 3.4: the cell changes when the position crosses
+/// into a new key by >= 3 logical px, or dwells 40 ms).
+pub const FOLLOW_DWELL: Duration = Duration::from_millis(40);
+/// Hysteresis margin, in logical pixels, for pointer follow.
+pub const FOLLOW_INSET: f64 = 3.0;
 
 /// Indices of the pressable (non-Pad) keys in a row, in order.
 fn pressable(row: &[KeyDef]) -> Vec<usize> {
@@ -304,9 +375,14 @@ fn home_cell() -> (usize, usize) {
 /// `Ok.Outputs` object): the internal panel (eDP) when present,
 /// else the first output with a logical geometry. The OSK is
 /// anchored to the bottom of the output at full width (spec
-/// 6.7.3). Also returns the output's logical size, which the
-/// pointer actuator needs as its motion extent.
-pub fn osk_rect(outputs: &serde_json::Value, height: u32) -> Option<(Rect, (u32, u32))> {
+/// 6.7.3), or to the top when `top` is set (the Move dock,
+/// replication spec 3.7). Also returns the output's logical
+/// size, which the pointer actuator needs as its motion extent.
+pub fn osk_rect(
+    outputs: &serde_json::Value,
+    height: u32,
+    top: bool,
+) -> Option<(Rect, (u32, u32))> {
     let map = outputs.as_object()?;
     let mut names: Vec<&String> = map.keys().collect();
     names.sort_by_key(|n| !n.starts_with("eDP"));
@@ -323,7 +399,7 @@ pub fn osk_rect(outputs: &serde_json::Value, height: u32) -> Option<(Rect, (u32,
         let y = logical["y"].as_i64().unwrap_or(0) as f64;
         let rect = Rect {
             x,
-            y: y + h as f64 - height as f64,
+            y: if top { y } else { y + h as f64 - height as f64 },
             w: w as f64,
             h: height as f64,
         };
@@ -347,18 +423,37 @@ pub struct OskState {
     cell: (usize, usize),
     rect: Option<Rect>,
     /// Logical focus sub-state (see OskFocus): Keyboard on
-    /// every show, and Keyboard throughout — the App state is
-    /// unreachable since the position-based routing was
-    /// withdrawn (see the enum's note).
+    /// every show; flips per the spec 3.4 state machine.
     focus: OskFocus,
-    /// The pointer's position as the model knows it: where
-    /// the model's own hops leave it (the current cell's
-    /// centre). The right stick moves the real pointer as
-    /// InputPlumber mouse motion, which the model cannot
-    /// observe; that is exactly why confirm re-asserts the
-    /// cell centre before clicking instead of trusting any
-    /// tracked position.
+    /// The pointer's position as the model knows it, and how
+    /// it knows (pointer_source): a model hop leaves it on the
+    /// current cell's centre; the witness reports it exactly
+    /// over the app region; dead reckoning integrates it
+    /// inside the OSK rectangle between witness crossings.
+    /// confirm_press routes on it only when the source is
+    /// routing-grade for the region the pointer is in.
     pointer: Option<(f64, f64)>,
+    pointer_source: PointerSource,
+    /// Pointer-follow hysteresis: a candidate cell the pointer
+    /// is hovering near a border of, and since when. Promoted
+    /// to the cell after FOLLOW_DWELL (see follow()).
+    follow_candidate: Option<((usize, usize), Instant)>,
+    /// Move dock (replication spec 3.7): true when the OSK
+    /// docks to the top of the output instead of the bottom.
+    /// A session preference — it survives hides (on_hide does
+    /// not reset it) and the next show's rectangle is computed
+    /// from it. The pinned wvkbd cannot re-anchor (its build
+    /// has no anchor option), so on wvkbd this is model state
+    /// only; the Phase 3 surface honours it.
+    dock_top: bool,
+    /// Caps latch (replication spec 3.7): true while Caps is
+    /// latched by an LT double-tap. Mirrors the seat state the
+    /// Caps_Lock keysym toggles; reset only by another
+    /// double-tap.
+    caps_latched: bool,
+    /// When LT last fired a one-shot Shift, for the Caps
+    /// double-tap window.
+    last_shift_press: Option<Instant>,
     /// Logical size of the output the OSK sits on, captured at
     /// show time. (It bounded the model's free-pointer
     /// integration until that was withdrawn; retained as
@@ -466,6 +561,7 @@ impl OskState {
         for e in fx {
             if let Effect::MoveTo(x, y) = e {
                 self.pointer = Some((*x, *y));
+                self.pointer_source = PointerSource::Hop;
             }
         }
     }
@@ -499,6 +595,173 @@ impl OskState {
         Some((cx, cy))
     }
 
+    /// How the model knows the pointer position (see
+    /// PointerSource). The daemon journals the degraded case
+    /// at show time from this.
+    pub fn pointer_source(&self) -> PointerSource {
+        self.pointer_source
+    }
+
+    /// Is `pos` over the OSK rectangle? (The boundary belongs
+    /// to the keyboard; see Rect::contains.)
+    fn in_rect(&self, pos: (f64, f64)) -> bool {
+        self.rect.map(|r| r.contains(pos)).unwrap_or(false)
+    }
+
+    /// The pressable key at an output position, if the position
+    /// is over the OSK and the layer is modelled. A position
+    /// over a Pad resolves to the row's nearest pressable key
+    /// (Pads sit at row edges; the pointer resting there is
+    /// aiming at the adjacent key).
+    pub fn key_at(&self, pos: (f64, f64)) -> Option<(usize, usize)> {
+        let rect = self.rect?;
+        if !rect.contains(pos) {
+            return None;
+        }
+        let grid = self.layer.grid()?;
+        let row_h = rect.h / grid.len() as f64;
+        let row_i = (((pos.1 - rect.y) / row_h) as usize).min(grid.len() - 1);
+        let row = grid[row_i];
+        let frac = (pos.0 - rect.x) / rect.w;
+        let mut idx = None;
+        for (i, _) in row.iter().enumerate() {
+            let (s, e) = key_span(row, i);
+            if frac >= s && frac <= e {
+                idx = Some(i);
+                break;
+            }
+        }
+        let idx = idx?;
+        if row[idx].kind != KeyKind::Pad {
+            return Some((row_i, idx));
+        }
+        let nearest = nearest_in_row(row, frac);
+        Some((row_i, nearest))
+    }
+
+    /// Is `pos` at least `inset` px inside key `cell`'s
+    /// rectangle on both axes? The follow rule's fast path:
+    /// deep inside a key, the cell follows at once; near a
+    /// border, it dwells first (spec 3.4).
+    fn key_inset_contains(&self, cell: (usize, usize), pos: (f64, f64), inset: f64) -> bool {
+        let (Some(rect), Some(grid)) = (self.rect, self.layer.grid()) else {
+            return false;
+        };
+        let row = grid[cell.0];
+        let (s, e) = key_span(row, cell.1);
+        let row_h = rect.h / grid.len() as f64;
+        let x0 = rect.x + s * rect.w;
+        let x1 = rect.x + e * rect.w;
+        let y0 = rect.y + cell.0 as f64 * row_h;
+        let y1 = y0 + row_h;
+        pos.0 >= x0 + inset && pos.0 <= x1 - inset && pos.1 >= y0 + inset && pos.1 <= y1 - inset
+    }
+
+    /// Record a pointer position from `source` and run the
+    /// follow rule. Follow applies only in Keyboard focus with
+    /// step mode engaged: the cell becomes the key under the
+    /// pointer, with border hysteresis. No effects ever — the
+    /// pointer is already where it is; the highlight simply
+    /// lights where it rests (Steam's hover invariant).
+    fn set_pointer(&mut self, pos: (f64, f64), source: PointerSource, now: Instant) {
+        self.pointer = Some(pos);
+        self.pointer_source = source;
+        // A Crossing does not follow: it is the boundary
+        // point where the pointer entered the rectangle, not
+        // a hover report, and letting it move the cell would
+        // fight the stepper for the whole in-rect excursion
+        // whenever dead reckoning is unavailable. Live in-rect
+        // sources (Drift, and the Phase 3 surface) follow.
+        if self.focus == OskFocus::Keyboard
+            && self.step_active
+            && source != PointerSource::Crossing
+        {
+            self.follow(pos, now);
+        } else {
+            self.follow_candidate = None;
+        }
+    }
+
+    fn follow(&mut self, pos: (f64, f64), now: Instant) {
+        let Some(cand) = self.key_at(pos) else {
+            self.follow_candidate = None;
+            return;
+        };
+        if cand == self.cell {
+            self.follow_candidate = None;
+            return;
+        }
+        if self.key_inset_contains(cand, pos, FOLLOW_INSET) {
+            self.cell = cand;
+            self.follow_candidate = None;
+            return;
+        }
+        match self.follow_candidate {
+            Some((c, since)) if c == cand => {
+                if now.duration_since(since) >= FOLLOW_DWELL {
+                    self.cell = cand;
+                    self.follow_candidate = None;
+                }
+            }
+            _ => self.follow_candidate = Some((cand, now)),
+        }
+    }
+
+    /// The witness reports the pointer over the app region
+    /// (enter/motion): exact position, Window zone. Motion
+    /// never flips focus (spec 3.4 T13/T14); it only updates
+    /// the tracked position (and, in Keyboard focus, cannot be
+    /// inside the rect — the witness is blind there).
+    pub fn pointer_moved(&mut self, pos: (f64, f64), now: Instant) {
+        self.set_pointer(pos, PointerSource::Witness, now);
+    }
+
+    /// The witness lost the pointer at `pos`: it crossed into
+    /// the OSK rectangle (or off the output). Inside the rect
+    /// this is a Crossing — exact at the boundary, not a
+    /// routing-grade in-rect position. Outside the rect (an
+    /// output edge) it is simply the last app-region position.
+    pub fn pointer_crossed(&mut self, pos: (f64, f64), now: Instant) {
+        if self.in_rect(pos) {
+            self.set_pointer(pos, PointerSource::Crossing, now);
+        } else {
+            self.set_pointer(pos, PointerSource::Witness, now);
+        }
+    }
+
+    /// Dead reckoning (pointerdr.rs): relative deltas while
+    /// the pointer is inside the OSK rectangle, integrated
+    /// from the last sync point and clamped to the rectangle.
+    /// Ignored outside the rect — the witness owns that region
+    /// with exact positions and its next report re-syncs.
+    pub fn pointer_drift(&mut self, dx: f64, dy: f64, now: Instant) {
+        let (Some(p), Some(rect)) = (self.pointer, self.rect) else {
+            return;
+        };
+        if !rect.contains(p) {
+            return;
+        }
+        let np = (
+            (p.0 + dx).clamp(rect.x, rect.x + rect.w),
+            (p.1 + dy).clamp(rect.y, rect.y + rect.h),
+        );
+        self.set_pointer(np, PointerSource::Drift, now);
+    }
+
+    /// A click the witness observed in the app region and has
+    /// already capture-replayed into the window (or a touch
+    /// tap there, replayed the same way): logical focus flips
+    /// to Window (spec 3.4 T3/T8). The daemon compares focus
+    /// across the call to fire the flip toast.
+    pub fn witness_pressed(&mut self, pos: (f64, f64)) {
+        self.pointer = Some(pos);
+        self.pointer_source = PointerSource::Witness;
+        self.follow_candidate = None;
+        if self.shown {
+            self.focus = OskFocus::Window;
+        }
+    }
+
     /// The OSK was shown. `rect` is the computed OSK rectangle
     /// and `probe_ok` the pointer-actuator probe result; step
     /// mode engages only when both are good (spec 6.7.4). On
@@ -518,6 +781,8 @@ impl OskState {
         self.rect = rect;
         self.focus = OskFocus::Keyboard;
         self.pointer = None;
+        self.pointer_source = PointerSource::Unknown;
+        self.follow_candidate = None;
         self.output = output;
         self.stick_axis = [0.0; 4];
         self.stick_held = None;
@@ -546,6 +811,8 @@ impl OskState {
         self.rect = None;
         self.focus = OskFocus::Keyboard;
         self.pointer = None;
+        self.pointer_source = PointerSource::Unknown;
+        self.follow_candidate = None;
         self.output = None;
         self.stick_axis = [0.0; 4];
         self.stick_held = None;
@@ -553,6 +820,9 @@ impl OskState {
         self.shot_latched = [false; 5];
         self.x_repeating = false;
         self.x_last_repeat = None;
+        // The Caps double-tap window does not survive a hide;
+        // the latch itself does (it mirrors the seat's state).
+        self.last_shift_press = None;
     }
 
     /// Rising-edge gate for the single-shot actions (confirm,
@@ -740,6 +1010,19 @@ impl OskState {
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.step_active {
+            // Pointer-follow dwell: a candidate the pointer is
+            // resting near a key border of is promoted once it
+            // has dwelled FOLLOW_DWELL, even if no further
+            // motion events arrive (the pointer stopped moving
+            // exactly on the border).
+            if let Some((cand, since)) = self.follow_candidate {
+                if now.duration_since(since) >= FOLLOW_DWELL {
+                    if self.pointer.and_then(|p| self.key_at(p)) == Some(cand) {
+                        self.cell = cand;
+                    }
+                    self.follow_candidate = None;
+                }
+            }
             if let Some((dir, last)) = self.stick_held {
                 // The rate follows the CURRENT deflection, so
                 // pushing harder mid-hold speeds up with no
@@ -806,16 +1089,19 @@ impl OskState {
         }
     }
 
-    /// RT: press the highlighted key. The click is preceded by
-    /// a hop to the current cell's centre: the resting pointer
-    /// is the highlight only as long as nothing disturbed it,
-    /// and two things do — the show-time hop can be lost in
-    /// the profile-swap window (see current_hop), and the free
-    /// right-stick pointer can drift it while the OSK is up.
-    /// Re-asserting makes RT press the model's cell, always.
-    /// Layer keys move the model; the Emoji layout key
-    /// suspends step mode (spec 6.7.7).
-    pub fn confirm(&mut self) -> Vec<Effect> {
+    /// Press the current cell. With `hop`, the click is
+    /// preceded by a hop to the cell's centre and a layer
+    /// switch lands the pointer on the new layer's matching
+    /// key (the stepping path, and the degraded path where the
+    /// cell is the only truth). Without it, the click lands at
+    /// the resting pointer — which the follow rule has already
+    /// made the cell — and a layer switch re-derives the cell
+    /// from the pointer's actual position in the new layer, so
+    /// cell and pointer never disagree (Steam's invariant: the
+    /// key under the cursor is the highlighted key is the
+    /// commit target). Layer keys move the model; the Emoji
+    /// layout key suspends step mode (spec 6.7.7).
+    fn press_cell(&mut self, hop: bool) -> Vec<Effect> {
         if !self.step_active {
             return Vec::new();
         }
@@ -823,7 +1109,7 @@ impl OskState {
             return Vec::new();
         };
         let kd = grid[self.cell.0][self.cell.1];
-        let mut out = self.current_hop();
+        let mut out = if hop { self.current_hop() } else { Vec::new() };
         out.push(Effect::Click);
         match kd.kind {
             KeyKind::NextLayer => {
@@ -834,9 +1120,7 @@ impl OskState {
                 let clicked_frac = centre_frac(grid[self.cell.0], self.cell.1);
                 if self.layer == Layer::Landscape {
                     self.switch_layer(Layer::Special, clicked_frac);
-                    if let Some((x, y)) = self.cell_centre() {
-                        out.push(Effect::MoveTo(x, y));
-                    }
+                    self.land_after_layer_switch(hop, &mut out);
                 } else {
                     self.layer = Layer::Unmodelled;
                     self.step_active = false;
@@ -845,9 +1129,7 @@ impl OskState {
             KeyKind::BackLayer => {
                 let clicked_frac = centre_frac(grid[self.cell.0], self.cell.1);
                 self.switch_layer(Layer::Landscape, clicked_frac);
-                if let Some((x, y)) = self.cell_centre() {
-                    out.push(Effect::MoveTo(x, y));
-                }
+                self.land_after_layer_switch(hop, &mut out);
             }
             KeyKind::Layout => {
                 self.layer = Layer::Unmodelled;
@@ -859,26 +1141,97 @@ impl OskState {
         out
     }
 
-    /// RT: press the highlighted key. The daemon's
-    /// ui_osk_confirm dispatch calls this (through the
-    /// single-shot gate), never confirm() directly. This once
-    /// routed by pointer position (the Dec 29, 2026 focus
-    /// flip: a click outside the OSK rectangle went to the app
-    /// and flipped focus to App); that routing is withdrawn
-    /// because the position it routed on could never exist on
-    /// the physical path — InputPlumber 0.86.1 drops axis
-    /// events addressed to custom dbus names (see
-    /// stick_event), so the right stick's deflections never
-    /// arrived and the tracked position was fiction. The right
-    /// stick is the profile's relative mouse again, and RT
-    /// always presses the highlighted key, exactly as it did
-    /// before the flip.
+    /// After a layer switch during press_cell: with a hop, the
+    /// pointer follows the model to the new cell (a MoveTo the
+    /// caller appends); without one, the pointer never moved,
+    /// so the cell is re-derived from its position in the new
+    /// layer's grid.
+    fn land_after_layer_switch(&mut self, hop: bool, out: &mut Vec<Effect>) {
+        if hop {
+            if let Some((x, y)) = self.cell_centre() {
+                out.push(Effect::MoveTo(x, y));
+            }
+        } else if let Some(p) = self.pointer {
+            if let Some(c) = self.key_at(p) {
+                self.cell = c;
+            }
+        }
+    }
+
+    /// Press the highlighted key, re-asserting its centre
+    /// first. This is now only the DEGRADED path (no routing-
+    /// grade pointer position): the cell is the truth and the
+    /// hop makes the pointer agree with it. It was the only
+    /// path from Dec 29, 2026 (when position routing was
+    /// withdrawn as unfounded) until the witness made position
+    /// real; confirm_press routes here only when it must.
+    pub fn confirm(&mut self) -> Vec<Effect> {
+        self.press_cell(true)
+    }
+
+    /// RT (spec 3.4): the routing rule is position, never
+    /// memory.
+    ///
+    /// - Pointer known and OUTSIDE the OSK rectangle: the
+    ///   click belongs to the window. Focus flips to (or stays
+    ///   in) Window and the daemon capture-replays the click
+    ///   through the witness at the pointer's real position
+    ///   (T3/T4). RT never hops.
+    /// - Pointer known and INSIDE the rectangle from a
+    ///   routing-grade source (a model hop, live dead
+    ///   reckoning, the Phase 3 surface): the follow rule has
+    ///   already made the cell the key under the pointer;
+    ///   press it where the pointer rests (T2/T5). RT never
+    ///   hops.
+    /// - Pointer inside the rectangle from a mere boundary
+    ///   Crossing, or position unknown: no routing-grade
+    ///   in-rect position exists, so the cell is the truth and
+    ///   the press is the degraded hop-and-click (spec 3.12's
+    ///   intermediate, until Phase 3's surface reports hover
+    ///   itself). Focus is Keyboard.
+    /// - Step mode suspended (an unmodelled wvkbd layer):
+    ///   there is no cell to protect; a known pointer outside
+    ///   the rect still flips to Window, inside it is a plain
+    ///   click on wvkbd at the resting pointer.
     pub fn confirm_press(&mut self) -> Vec<Effect> {
-        if !self.step_active {
+        if !self.shown {
             return Vec::new();
         }
-        self.focus = OskFocus::Keyboard;
-        self.confirm()
+        if !self.step_active {
+            return match self.pointer {
+                Some(p) if !self.in_rect(p) => {
+                    self.focus = OskFocus::Window;
+                    vec![Effect::WindowClick(p.0, p.1)]
+                }
+                Some(_) => vec![Effect::Click],
+                None => Vec::new(),
+            };
+        }
+        match self.pointer {
+            Some(p) if !self.in_rect(p) => {
+                self.focus = OskFocus::Window;
+                vec![Effect::WindowClick(p.0, p.1)]
+            }
+            Some(p)
+                if matches!(
+                    self.pointer_source,
+                    PointerSource::Hop
+                        | PointerSource::Drift
+                        | PointerSource::Surface
+                        | PointerSource::Witness
+                ) =>
+            {
+                self.focus = OskFocus::Keyboard;
+                if let Some(c) = self.key_at(p) {
+                    self.cell = c;
+                }
+                self.press_cell(false)
+            }
+            _ => {
+                self.focus = OskFocus::Keyboard;
+                self.press_cell(true)
+            }
+        }
     }
 
     /// Move the model to `layer`, landing on the key whose
@@ -899,13 +1252,53 @@ impl OskState {
         self.held_caret = None;
     }
 
+    /// Whether the OSK docks to the top of the output (the
+    /// Move preference; see the dock_top field).
+    pub fn dock_top(&self) -> bool {
+        self.dock_top
+    }
+
+    /// Flip the Move dock preference; returns the new value.
+    /// Remembered per session (across shows).
+    pub fn toggle_dock(&mut self) -> bool {
+        self.dock_top = !self.dock_top;
+        self.dock_top
+    }
+
+    /// Whether Caps is currently latched (LT double-tap).
+    pub fn caps_latched(&self) -> bool {
+        self.caps_latched
+    }
+
     /// LT: one-shot Shift. Hop to the current layer's Shift key,
     /// click it (wvkbd's native latch flips the labels), hop
     /// back. The model cell does not move (spec 6.7.5).
-    pub fn shift(&mut self) -> Vec<Effect> {
+    ///
+    /// A second LT press within CAPS_DOUBLE_TAP of the first
+    /// is the Caps latch instead (replication spec 3.7; Steam
+    /// puts Caps on L3): it toggles the seat's Caps_Lock via
+    /// the synthesized keysym and toasts the new state. The
+    /// first press's one-shot Shift stays armed — the gesture
+    /// costs nothing the user didn't already ask for.
+    pub fn shift(&mut self, now: Instant) -> Vec<Effect> {
         if !self.step_active {
             return Vec::new();
         }
+        if let Some(last) = self.last_shift_press {
+            if now.duration_since(last) <= CAPS_DOUBLE_TAP {
+                self.last_shift_press = None;
+                self.caps_latched = !self.caps_latched;
+                return vec![
+                    Effect::Key("Caps_Lock"),
+                    Effect::Osd(if self.caps_latched {
+                        "Caps On"
+                    } else {
+                        "Caps Off"
+                    }),
+                ];
+            }
+        }
+        self.last_shift_press = Some(now);
         let Some(grid) = self.layer.grid() else {
             return Vec::new();
         };
@@ -1389,7 +1782,7 @@ mod tests {
     fn shift_side_trip_returns_to_the_same_key() {
         let mut st = shown_state();
         let before = st.cell_centre().unwrap();
-        let fx = st.shift();
+        let fx = st.shift(Instant::now());
         assert_eq!(fx.len(), 3);
         // Hop to Shift (row 3: offset 1.5/13 of the width),
         // click, hop back to Space's centre.
@@ -1655,22 +2048,123 @@ mod tests {
     }
 
     #[test]
-    fn confirm_always_presses_the_highlighted_key() {
-        // Since the focus flip's position routing was
-        // withdrawn (Dec 29, 2026: InputPlumber 0.86.1 drops
-        // axis events addressed to custom dbus names, so the
-        // right stick's position can never be known to the
-        // model), RT is the highlighted key's press wherever
-        // any tracked position claims the pointer is: the
-        // confirm re-asserts the cell centre and clicks it.
+    fn confirm_routes_by_pointer_position() {
+        // Spec 3.4 (Dec 31, 2026): the witness made position
+        // real, so RT routes by where the pointer IS. The
+        // state after on_show has the pointer on the home cell
+        // from the show hop (source Hop).
         let mut st = shown_state();
-        for pos in [(640.0, 100.0), (640.0, 587.9), (640.0, 588.0), (640.0, 700.0)] {
-            st.pointer = Some(pos);
-            let fx = st.confirm_press();
-            assert_eq!(fx.len(), 2, "confirm re-asserts + clicks at {pos:?}");
-            assert_eq!(fx[1], Effect::Click);
-            assert_eq!(st.focus(), OskFocus::Keyboard);
-        }
+        let t = Instant::now();
+        // Outside the rect: a window click at the real
+        // position, focus flips to Window (T3). No hop, no
+        // cell click.
+        st.pointer_moved((640.0, 100.0), t);
+        assert_eq!(st.confirm_press(), vec![Effect::WindowClick(640.0, 100.0)]);
+        assert_eq!(st.focus(), OskFocus::Window);
+        // Still outside: another window click, no flip back
+        // (T4).
+        st.pointer_moved((700.0, 120.0), t);
+        assert_eq!(st.confirm_press(), vec![Effect::WindowClick(700.0, 120.0)]);
+        assert_eq!(st.focus(), OskFocus::Window);
+        // A stick step flips back to Keyboard (T6) and hops
+        // onto the grid.
+        st.stick_event(Dir::Down, 1.0, t);
+        assert_eq!(st.focus(), OskFocus::Keyboard);
+        st.stick_event(Dir::Down, 0.0, t);
+    }
+
+    #[test]
+    fn confirm_presses_the_pointed_key_not_the_remembered_cell() {
+        // Gabriel's bug, inverted (Dec 31, 2026): with a
+        // routing-grade in-rect position (dead reckoning
+        // here), RT presses the key under the pointer, not
+        // the cell the model last stepped to.
+        let mut st = shown_state();
+        let t = Instant::now();
+        assert_eq!(st.cell_label(), Some("Space"));
+        // Drift the pointer onto "h" (row 2 centre fraction
+        // 30/52, row centre y = 588 + 1.5*33 = 637.5) from the
+        // Space centre (693.3, 703.5).
+        let (sx, sy) = st.pointer_pos().unwrap();
+        st.pointer_drift(1280.0 * (30.0 / 52.0) - sx, 637.5 - sy, t);
+        assert_eq!(st.cell_label(), Some("h"), "follow must move the cell");
+        let fx = st.confirm_press();
+        // No hop: the pointer is already on the key.
+        assert_eq!(fx, vec![Effect::Click]);
+        assert_eq!(st.cell_label(), Some("h"));
+        assert_eq!(st.focus(), OskFocus::Keyboard);
+    }
+
+    #[test]
+    fn crossing_alone_does_not_route_inside_the_rect() {
+        // Spec 3.12's degraded intermediate: the pointer
+        // crossed into the rect at Space's position but has a
+        // live in-rect source nowhere; RT must press the
+        // model's cell (hop + click), not the crossing point's
+        // key, when the cell is elsewhere.
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Step the cell away from home first.
+        st.stick_event(Dir::Up, 1.0, t);
+        st.stick_event(Dir::Up, 0.0, t);
+        assert_eq!(st.cell_label(), Some("b"));
+        // A crossing lands at the bottom-left corner (over
+        // NextLayer's span, far from b).
+        st.pointer_crossed((40.0, 700.0), t);
+        let fx = st.confirm_press();
+        assert_eq!(fx.len(), 2, "degraded press hops to the cell");
+        assert_eq!(fx[1], Effect::Click);
+        assert_eq!(st.cell_label(), Some("b"));
+        assert_eq!(st.focus(), OskFocus::Keyboard);
+    }
+
+    #[test]
+    fn witness_press_flips_to_window_and_motion_never_flips() {
+        // Spec 3.4 T13/T3: motion alone changes nothing; a
+        // witness-observed click in the app region flips.
+        let mut st = shown_state();
+        let t = Instant::now();
+        st.pointer_moved((300.0, 200.0), t);
+        assert_eq!(st.focus(), OskFocus::Keyboard);
+        st.witness_pressed((300.0, 200.0));
+        assert_eq!(st.focus(), OskFocus::Window);
+        // Motion in Window state also never flips back.
+        st.pointer_moved((320.0, 210.0), t);
+        assert_eq!(st.focus(), OskFocus::Window);
+    }
+
+    #[test]
+    fn follow_dwells_at_key_borders() {
+        // The follow hysteresis: a position within FOLLOW_INSET
+        // of the candidate's border does not move the cell
+        // until it has dwelled FOLLOW_DWELL; the tick promotes
+        // it even with no further motion.
+        let mut st = shown_state();
+        let t = Instant::now();
+        // Space spans fractions 16/48..36/48 in row 4; "."
+        // follows it at 36/48..40/48. Put the pointer 1px
+        // inside "." past the shared border: x = 36/48*1280+1.
+        let border_x = 1280.0 * (36.0 / 48.0) + 1.0;
+        st.pointer_drift(border_x - 1280.0 * (26.0 / 48.0), 0.0, t);
+        assert_eq!(st.cell_label(), Some("Space"), "border hover must dwell first");
+        // Not yet: 20 ms is not the dwell.
+        st.tick(t + Duration::from_millis(20));
+        assert_eq!(st.cell_label(), Some("Space"));
+        // After the dwell, the tick promotes the candidate.
+        st.tick(t + FOLLOW_DWELL + Duration::from_millis(5));
+        assert_eq!(st.cell_label(), Some("."));
+    }
+
+    #[test]
+    fn key_at_resolves_keys_pads_and_rows() {
+        let st = shown_state();
+        // Space centre.
+        assert_eq!(st.key_at((1280.0 * (26.0 / 48.0), 703.5)), Some((3, 4)));
+        // The Pad at row 1 index 1 resolves to the nearest
+        // pressable key in the row (q, by centre distance).
+        assert_eq!(st.key_at((1280.0 * (6.0 / 52.0), 588.0 + 16.5)), Some((0, 2)));
+        // Outside the rect: nothing.
+        assert_eq!(st.key_at((640.0, 100.0)), None);
     }
 
     #[test]
@@ -1692,11 +2186,12 @@ mod tests {
             _ => panic!("expected the step hop, got {:?}", fx[0]),
         }
         st.stick_event(Dir::Right, 0.0, t);
-        // And RT types: the keyboard confirm path
-        // (re-assert + click).
+        // And RT types: the pointer rests on the stepped cell
+        // (the step's hop put it there), so the confirm is a
+        // bare click on it — no re-assert hop (spec 3.4: RT
+        // never hops when the position is known).
         let fx = st.confirm_press();
-        assert_eq!(fx.len(), 2);
-        assert_eq!(fx[1], Effect::Click);
+        assert_eq!(fx, vec![Effect::Click]);
         assert_eq!(st.focus(), OskFocus::Keyboard);
     }
 
@@ -1712,7 +2207,7 @@ mod tests {
             if st.shot_edge(Shot::Confirm, v) {
                 let fx = st.confirm_press();
                 confirms += fx.iter().filter(|e| matches!(e, Effect::Click)).count();
-                assert_eq!(fx.len(), 2, "keyboard confirm re-asserts + clicks");
+                assert_eq!(fx.len(), 1, "keyboard confirm clicks the rested cell");
             }
         }
         assert_eq!(confirms, 1);
@@ -1749,10 +2244,48 @@ mod tests {
                 "logical": {"x": 0, "y": 0, "width": 1280, "height": 720}
             }
         });
-        let (rect, size) = osk_rect(&outputs, 132).unwrap();
+        let (rect, size) = osk_rect(&outputs, 132, false).unwrap();
         assert_eq!(size, (1280, 720));
         assert_eq!(rect.y, 588.0);
         assert_eq!(rect.h, 132.0);
-        assert!(osk_rect(&serde_json::json!({}), 132).is_none());
+        assert!(osk_rect(&serde_json::json!({}), 132, false).is_none());
+        // Top dock (the Move preference): same rectangle,
+        // anchored to the output's top edge.
+        let (rect, _) = osk_rect(&outputs, 216, true).unwrap();
+        assert_eq!(rect.y, 0.0);
+        assert_eq!(rect.h, 216.0);
+    }
+
+    #[test]
+    fn lt_double_tap_latches_caps() {
+        let mut st = shown_state();
+        let t = Instant::now();
+        // First LT: the one-shot Shift side trip.
+        let fx = st.shift(t);
+        assert_eq!(fx.len(), 3);
+        assert!(!st.caps_latched());
+        // Second LT inside the window: Caps latch + toast,
+        // no side trip.
+        let fx = st.shift(t + Duration::from_millis(200));
+        assert_eq!(
+            fx,
+            vec![Effect::Key("Caps_Lock"), Effect::Osd("Caps On")]
+        );
+        assert!(st.caps_latched());
+        // A third tap after the window is a fresh one-shot...
+        let fx = st.shift(t + Duration::from_secs(2));
+        assert_eq!(fx.len(), 3);
+        // ...and its own double-tap unlatches.
+        let fx = st.shift(t + Duration::from_secs(2) + Duration::from_millis(200));
+        assert_eq!(
+            fx,
+            vec![Effect::Key("Caps_Lock"), Effect::Osd("Caps Off")]
+        );
+        assert!(!st.caps_latched());
+        // The dock preference flips and survives a hide.
+        assert!(!st.dock_top());
+        assert!(st.toggle_dock());
+        st.on_hide();
+        assert!(st.dock_top());
     }
 }

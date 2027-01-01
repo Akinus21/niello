@@ -95,6 +95,14 @@ pub struct AppOverride {
     /// `inputplumber_profile` field below, which was parsed
     /// for years and never consumed.
     pub profile: Option<String>,
+    /// Doctor-created association marker (auto-layer system,
+    /// Jan 1, 2027): this entry's `profile` was written by the
+    /// profile doctor, not by Gabriel. Resolution attributes
+    /// it as Why::Auto instead of Why::Yours, and the doctor
+    /// manages (repairs, prunes) only entries carrying it.
+    /// Any manual associate / unassociate clears it — the
+    /// moment he touches the association it becomes his.
+    pub auto: Option<bool>,
     /// Pointer sensitivity multiplier for shell mode in this app.
     pub pointer_sensitivity: Option<f32>,
     /// InputPlumber profile name to load when this app is focused.
@@ -319,6 +327,11 @@ pub struct HardwareSettings {
 pub struct ProfileMeta {
     pub class: Option<String>,
     pub label: Option<String>,
+    /// Origin marker (auto-layer system, Jan 1, 2027):
+    /// "auto" for profiles the doctor created; absent for
+    /// shipped and hand-made profiles. Surfaces can badge
+    /// doctor-made profiles with it.
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -681,6 +694,19 @@ pub fn app_section_header(app_id: &str) -> String {
 /// Set or remove one key inside an app's override entry.
 pub fn set_app_value(text: &str, app_id: &str, key: &str, value: Option<&str>) -> String {
     set_section_value(text, &app_section_header(app_id), key, value)
+}
+
+/// The `[profiles."<name>"]` section header for a profile name.
+pub fn profile_section_header(name: &str) -> String {
+    format!(
+        "[profiles.\"{}\"]",
+        name.replace('\\', "\\\\").replace('"', "\\\"")
+    )
+}
+
+/// Set or remove one key inside a profile's metadata entry.
+pub fn set_profile_meta_value(text: &str, name: &str, key: &str, value: Option<&str>) -> String {
+    set_section_value(text, &profile_section_header(name), key, value)
 }
 
 /// Shipped defaults for the spec Section 11 test app list. Kept in

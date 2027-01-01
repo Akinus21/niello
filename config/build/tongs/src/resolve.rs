@@ -84,6 +84,12 @@ impl ProfileClass {
 pub enum Why {
     Temporary,
     Yours,
+    /// A doctor-created association (auto-layer system,
+    /// Jan 1, 2027): same rung as Yours (it lives in his
+    /// tongs.toml — the only writable layer), but the entry
+    /// carries `auto = true`, so surfaces can attribute it
+    /// honestly instead of claiming he made it.
+    Auto,
     Shipped,
     DetectedGame,
     Fallback,
@@ -94,6 +100,7 @@ impl Why {
         match self {
             Why::Temporary => "temporary",
             Why::Yours => "yours",
+            Why::Auto => "auto",
             Why::Shipped => "shipped",
             Why::DetectedGame => "detected",
             Why::Fallback => "fallback",
@@ -105,6 +112,7 @@ impl Why {
         match self {
             Why::Temporary => "temporary override",
             Why::Yours => "your profile",
+            Why::Auto => "automatic profile",
             Why::Shipped => "built-in profile",
             Why::DetectedGame => "detected game",
             Why::Fallback => "no profile for this app",
@@ -232,9 +240,17 @@ pub fn resolve(
             return Some(from_profile(table, profile, Why::Temporary));
         }
     }
-    // 2. His association.
+    // 2. His association. A doctor-created entry (auto =
+    // true) attributes as Auto: same rung, honest label.
     if let Some(p) = table.user_association(&win.app_id) {
-        return Some(from_profile(table, p, Why::Yours));
+        let auto = table
+            .user_entry(&win.app_id)
+            .is_some_and(|e| e.auto == Some(true));
+        return Some(from_profile(
+            table,
+            p,
+            if auto { Why::Auto } else { Why::Yours },
+        ));
     }
     // His explicit force_game is an association to the Game
     // profile in everything but spelling.
@@ -333,6 +349,21 @@ mod tests {
         // by its name.
         assert_eq!(r.class, ProfileClass::Tuned);
         assert_eq!(r.label, "my-iron");
+    }
+
+    #[test]
+    fn doctor_association_attributes_as_auto() {
+        let t = OverrideTable::from_toml_str(
+            "[apps.\"io.github.kolunmi.Bazaar\"]\nprofile = \"bazaar\"\nauto = true\n\n[apps.\"my.app\"]\nprofile = \"mine\"\n",
+        )
+        .unwrap();
+        let r = resolve(&win("io.github.kolunmi.Bazaar"), &t, false, None).unwrap();
+        assert_eq!(r.profile, "bazaar");
+        assert_eq!(r.why, Why::Auto);
+        assert_eq!(r.why.name(), "auto");
+        // A hand-made association in the same file stays Yours.
+        let r = resolve(&win("my.app"), &t, false, None).unwrap();
+        assert_eq!(r.why, Why::Yours);
     }
 
     #[test]

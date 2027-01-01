@@ -125,6 +125,18 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ProfilesCmd,
     },
+    /// The profile doctor (auto-layer system, Jan 1, 2027):
+    /// one pass that gives every installed desktop app its
+    /// own seed-copied profile + auto association, repairs
+    /// dangling/unparseable association targets, and prunes
+    /// auto associations whose app is gone. The daemon runs
+    /// it at start and whenever the applications directories
+    /// change; this verb runs the same pass on demand.
+    Doctor {
+        /// Report what would happen, write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -3623,6 +3635,7 @@ fn apply_hardware_prefs_at_start() {
 
 async fn run_daemon() -> anyhow::Result<()> {
     std::thread::spawn(apply_hardware_prefs_at_start);
+    spawn_doctor_thread();
     let shared = Arc::new(Mutex::new(Shared {
         mode: Mode::Shell,
         tdp_profile_name: "performance".to_string(),
@@ -4503,7 +4516,90 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Library { cmd } => run_library(cmd),
         Cmd::Catalog { cmd } => run_catalog(cmd),
         Cmd::Profiles { cmd } => run_profiles(cmd),
+        Cmd::Doctor { dry_run } => run_doctor(dry_run),
     }
+}
+
+/// The doctor's view of the world: the real store paths.
+fn doctor_paths() -> tongs::doctor::DoctorPaths {
+    tongs::doctor::DoctorPaths {
+        shipped_dir: std::path::PathBuf::from("/usr/share/inputplumber/profiles"),
+        user_dir: tongs::binds::user_profiles_dir(),
+        shipped_table: Some(std::path::PathBuf::from(SHIPPED_OVERRIDES)),
+        user_table: user_overrides_path(),
+        desktop_dirs: tongs::catalog::desktop_dirs(),
+    }
+}
+
+fn run_doctor(dry_run: bool) -> anyhow::Result<()> {
+    let report = tongs::doctor::run(&doctor_paths(), dry_run)?;
+    for line in report.lines() {
+        println!("{line}");
+    }
+    println!(
+        "doctor: {} created, {} repaired, {} pruned, {} skipped{}",
+        report.created.len(),
+        report.repaired.len(),
+        report.pruned.len(),
+        report.skipped,
+        if dry_run { " (dry run)" } else { "" }
+    );
+    Ok(())
+}
+
+/// The daemon's doctor thread (auto-layer system): a pass
+/// shortly after start, then a pass whenever any
+/// applications directory changes (checked every 30 s —
+/// installs and uninstalls land there), and a pass at
+/// least every 15 minutes regardless. Worst-case detection
+/// latency for a fresh install is one 30 s poll. The core
+/// thread picks the doctor's file writes up through its
+/// existing mtime reloads, so resolution goes live without
+/// a restart.
+fn spawn_doctor_thread() {
+    std::thread::Builder::new()
+        .name("tongs-doctor".into())
+        .spawn(|| {
+            let paths = doctor_paths();
+            let fingerprint = |paths: &tongs::doctor::DoctorPaths| -> Vec<Option<std::time::SystemTime>> {
+                paths
+                    .desktop_dirs
+                    .iter()
+                    .map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok())
+                    .collect()
+            };
+            let mut last_fp = fingerprint(&paths);
+            let mut last_pass = std::time::Instant::now();
+            let mut first = true;
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            loop {
+                let fp = fingerprint(&paths);
+                let stale = last_pass.elapsed() > std::time::Duration::from_secs(15 * 60);
+                if first || fp != last_fp || stale {
+                    first = false;
+                    match tongs::doctor::run(&paths, false) {
+                        Ok(report) => {
+                            for line in report.lines() {
+                                eprintln!("tongs: doctor: {line}");
+                            }
+                            if report.touched() > 0 {
+                                eprintln!(
+                                    "tongs: doctor: pass complete: {} created, {} repaired, {} pruned",
+                                    report.created.len(),
+                                    report.repaired.len(),
+                                    report.pruned.len()
+                                );
+                            }
+                        }
+                        Err(e) => eprintln!("tongs: doctor: pass failed: {e}"),
+                    }
+                    last_fp = fingerprint(&paths);
+                    last_pass = std::time::Instant::now();
+                }
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+        })
+        .ok();
 }
 
 /// Slug for a default profile name from an app id:
@@ -4603,6 +4699,7 @@ fn run_profiles(cmd: ProfilesCmd) -> anyhow::Result<()> {
             }
             for app in &affected {
                 persist_app_pref(app, "profile", None)?;
+                persist_app_pref(app, "auto", None)?;
                 println!("{app}: association cleared");
             }
             match store::delete_profile(&user_dir, &name)? {
@@ -4625,6 +4722,9 @@ fn run_profiles(cmd: ProfilesCmd) -> anyhow::Result<()> {
             for (app, profile, _) in table.associations() {
                 if profile == old {
                     persist_app_pref(&app, "profile", Some(&format!("\"{new}\"")))?;
+                    // A rename is a deliberate act: the entry
+                    // stops being doctor-managed.
+                    persist_app_pref(&app, "auto", None)?;
                     println!("{app}: association -> {new}");
                 }
             }
@@ -4650,11 +4750,16 @@ fn run_profiles(cmd: ProfilesCmd) -> anyhow::Result<()> {
                 anyhow::bail!("no such profile: {profile} (see `tongs profiles list`)");
             }
             persist_app_pref(&app_id, "profile", Some(&format!("\"{profile}\"")))?;
+            // A hand-made association is his: clear any
+            // doctor marker so the doctor stops managing
+            // this entry (auto-layer system, Jan 1, 2027).
+            persist_app_pref(&app_id, "auto", None)?;
             println!("{app_id}: profile = {profile} (yours)");
             Ok(())
         }
         ProfilesCmd::Unassociate { app_id } => {
             persist_app_pref(&app_id, "profile", None)?;
+            persist_app_pref(&app_id, "auto", None)?;
             println!("{app_id}: association removed");
             Ok(())
         }
@@ -4671,6 +4776,12 @@ fn run_profiles(cmd: ProfilesCmd) -> anyhow::Result<()> {
                     println!("class={}", res.class.name());
                     println!("why={}", res.why.name());
                     println!("label={}", res.label);
+                    if table
+                        .user_entry(&app_id)
+                        .is_some_and(|e| e.auto == Some(true))
+                    {
+                        println!("auto=1");
+                    }
                 }
                 None => {
                     println!("app_id={app_id}");
@@ -4721,6 +4832,7 @@ fn run_profiles(cmd: ProfilesCmd) -> anyhow::Result<()> {
             let name = name.unwrap_or_else(|| app_id_slug(&app_id));
             let path = store::copy_profile(&shipped_dir, &user_dir, &res.profile, &name)?;
             persist_app_pref(&app_id, "profile", Some(&format!("\"{name}\"")))?;
+            persist_app_pref(&app_id, "auto", None)?;
             println!(
                 "created {name} for {app_id} from {} ({}) and associated it",
                 res.profile,

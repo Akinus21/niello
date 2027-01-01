@@ -2,6 +2,7 @@ pub mod actions;
 pub mod binds;
 pub mod catalog;
 pub mod classify;
+pub mod doctor;
 pub mod hardware;
 pub mod imbridge;
 pub mod inputplumber;

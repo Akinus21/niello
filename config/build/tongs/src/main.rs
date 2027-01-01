@@ -732,7 +732,24 @@ fn handle_surface_line(shared: &Arc<Mutex<Shared>>, line: &str) {
     let kind = parts.next().unwrap_or("");
     let now = Instant::now();
     match kind {
-        "ready" => eprintln!("tongs: oskown: surface ready"),
+        "ready" => {
+            eprintln!("tongs: oskown: surface ready");
+            // A (re)spawned surface starts from its default
+            // state and the ticker only sends on change, so
+            // hand it the current state unconditionally —
+            // without this, a respawned surface never learns
+            // the OSK is up (device-caught Dec 31, 2026).
+            if let Ok(sh) = shared.lock() {
+                if sh.osk_own_surface {
+                    let line = if sh.osk.shown {
+                        osk_surface_state(&sh)
+                    } else {
+                        "state shown=0".to_string()
+                    };
+                    tongs::oskown::send_state(&line);
+                }
+            }
+        }
         "popup_pick" | "cand_pick" => {
             let Ok(idx) = parts.next().unwrap_or("").parse::<usize>() else {
                 return;

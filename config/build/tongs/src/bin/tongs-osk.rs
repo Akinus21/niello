@@ -474,8 +474,10 @@ impl App {
     fn map(&mut self, qh: &QueueHandle<Self>) {
         let (Some(comp), Some(shell)) = (&self.compositor, &self.shell)
         else {
+            eprintln!("tongs-osk: map deferred: globals not bound yet");
             return;
         };
+        eprintln!("tongs-osk: mapping layer surface");
         let surface = comp.create_surface(qh, ());
         let anchor = if self.state.dock_top {
             Anchor::Top | Anchor::Left | Anchor::Right
@@ -598,6 +600,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for App {
                 width,
                 height,
             } => {
+                eprintln!("tongs-osk: configure {width}x{height}");
                 ls.ack_configure(serial);
                 let (w, h) = (
                     if width == 0 { 1280 } else { width },
@@ -742,6 +745,7 @@ fn main() {
         eprintln!("tongs-osk: daemon socket unreachable; exiting");
         return;
     };
+    eprintln!("tongs-osk: connected to daemon socket");
     let mut writer = stream.try_clone().expect("clone socket");
     let _ = writer.write_all(b"ready\n");
     let _ = writer.flush();
@@ -791,6 +795,7 @@ fn main() {
         // Drain daemon state lines.
         let mut new_state: Option<SurfState> = None;
         while let Ok(line) = rx.try_recv() {
+            eprintln!("tongs-osk: line: {line}");
             if let Some(st) = parse_state(&line) {
                 new_state = Some(st);
             }

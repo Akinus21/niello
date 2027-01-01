@@ -67,43 +67,41 @@ mapping:
     target_events:
       - keyboard: KeyF14
 
-  # Left stick to arrow keys
+  # Left stick scrolls (Dec 31, 2026): the built-in ui_*
+  # deflection events; Tongs turns the stream into pointer
+  # scroll in both axes (see the shipped profile's comment).
   - name: Stick Left
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: left
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyLeft
+      - dbus: ui_left
   - name: Stick Right
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: right
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyRight
+      - dbus: ui_right
   - name: Stick Up
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: up
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyUp
+      - dbus: ui_up
   - name: Stick Down
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: down
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyDown
+      - dbus: ui_down
 
   # Right stick is the pointer
   - name: Joystick Mouse

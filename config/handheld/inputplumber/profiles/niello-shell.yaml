@@ -6,9 +6,9 @@
 # Guide/QuickAccess are checked before the intercept mode, so
 # they reach Tongs in PASS too). This profile maps the pad to the
 # virtual keyboard and mouse targets so desktop apps receive real
-# keys (A = Return, left stick = arrows, D-pad = F13-F16 niri
-# focus keys, RB = Meta+Shift move modifier) and a pointer from
-# the right stick.
+# keys (A = Return, left stick = scroll via Tongs, D-pad =
+# F13-F16 niri focus keys, RB = Meta+Shift move modifier) and a
+# pointer from the right stick.
 #
 # Schema verified against InputPlumber 0.86.1 on device (Dec 22,
 # 2026): profiles require `kind: DeviceProfile`, target ids are the
@@ -39,9 +39,10 @@ mapping:
 
   # D-pad to pad-only function keys, bound in handheld.kdl to niri
   # focus cycling (F13 left, F14 right, F15 up, F16 down). Plain
-  # arrows stay free for apps and for the left stick; niri binds on
-  # arrows would steal them. With RB held (Meta+Shift, below) the
-  # same keys move instead of focusing.
+  # arrows stay free for apps (the OSK profile's D-pad delivers
+  # them to the text caret); niri binds on arrows would steal
+  # them. With RB held (Meta+Shift, below) the same keys move
+  # instead of focusing.
   - name: D-Up
     source_event:
       gamepad:
@@ -67,43 +68,55 @@ mapping:
     target_events:
       - keyboard: KeyF14
 
-  # Left stick to arrow keys
+  # Left stick scrolls (Dec 31, 2026; it bound arrow keys
+  # before, which scroll vertically only by caret-following
+  # and do nothing horizontally in most apps — Gabriel's
+  # report). The four directions target InputPlumber's
+  # BUILT-IN directional DBus actions: the only names an axis
+  # source can deliver a value under (root-caused Dec 29,
+  # 2026; see niello-osk.yaml). Tongs turns the deflection
+  # stream into pointer scroll — both axes at once,
+  # proportional to the push, diagonal included (tongs
+  # scroll.rs, emitted through its virtual pointer). While
+  # the OSK is up, the OSK profile is the applied one and the
+  # same events step the keyboard instead; panels and the
+  # keys layers carry their own stick mappings and are
+  # unaffected. No deadzone is set: InputPlumber does not
+  # apply one on the axis->dbus path (its direction matching
+  # checks the component's sign only), so values stream from
+  # centre and Tongs' own threshold gates them.
   - name: Stick Left
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: left
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyLeft
+      - dbus: ui_left
   - name: Stick Right
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: right
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyRight
+      - dbus: ui_right
   - name: Stick Up
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: up
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyUp
+      - dbus: ui_up
   - name: Stick Down
     source_event:
       gamepad:
         axis:
           name: LeftStick
           direction: down
-          deadzone: 0.3
     target_events:
-      - keyboard: KeyDown
+      - dbus: ui_down
 
   # Right stick is the pointer
   - name: Joystick Mouse

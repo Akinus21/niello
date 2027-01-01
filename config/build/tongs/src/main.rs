@@ -902,8 +902,14 @@ fn handle_x_action(shared: &Arc<Mutex<Shared>>, value: f64) {
 /// target unpacks an axis Vector2 value only for the four
 /// built-in actions — custom names are silently dropped
 /// inside InputPlumber 0.86.1 (root-caused Dec 29, 2026; see
-/// osk.rs stick_event). Only the niello-osk profile maps an
-/// axis to them, so they can only arrive while the OSK is up.
+/// osk.rs stick_event). Two profiles map an axis to them:
+/// niello-osk (while the OSK is up, the model steps the
+/// keyboard) and, since Dec 31, 2026, niello-shell (while the
+/// OSK is down, the scroll engine in scroll.rs turns the same
+/// stream into pointer scroll). Both consumers are fed on
+/// every event; each gates itself — the model on step mode,
+/// the engine on the ticker's arbitration gate — so the
+/// stream has exactly one live consumer at a time.
 /// The focus-flip toast machinery below stays wired but
 /// inert: focus no longer flips (see osk.rs OskFocus).
 fn handle_osk_event(
@@ -923,6 +929,17 @@ fn handle_osk_event(
     let (effects, extent, flip) = match shared.lock() {
         Ok(mut sh) => {
             let focus_before = sh.osk.focus();
+            // The scroll engine tracks the same deflection
+            // stream (Dec 31, 2026); it only acts while the
+            // ticker's gate is open (OSK down), so feeding it
+            // here is unconditional.
+            match event {
+                "ui_up" => sh.scroll.event(Dir::Up, value, now),
+                "ui_down" => sh.scroll.event(Dir::Down, value, now),
+                "ui_left" => sh.scroll.event(Dir::Left, value, now),
+                "ui_right" => sh.scroll.event(Dir::Right, value, now),
+                _ => {}
+            }
             let fx = match event {
                 "ui_up" => sh.osk.stick_event(Dir::Up, value, now),
                 "ui_down" => sh.osk.stick_event(Dir::Down, value, now),
@@ -1389,6 +1406,13 @@ struct Shared {
     /// grid position, layer, repeat timers and X's tap/hold
     /// semantics, fed by ui_action and ui_osk_* events.
     osk: OskState,
+    /// Left-stick scroll engine (Dec 31, 2026): fed by the
+    /// same ui_* deflection stream as the OSK model. The
+    /// ticker runs it enabled only while the OSK is down
+    /// (shell mode, base layer, no panel, no capture), where
+    /// it turns the stream into pointer scroll; while the
+    /// OSK is up the stream belongs to the stepper alone.
+    scroll: tongs::scroll::StickScroll,
     /// Logical size of the output the OSK sits on, captured at
     /// show time; the pointer actuator's motion extent.
     osk_extent: (u32, u32),
@@ -3103,6 +3127,7 @@ async fn run_daemon() -> anyhow::Result<()> {
         capture: tongs::binds::CaptureState::default(),
         launcher: LauncherPairing::default(),
         osk: OskState::new(),
+        scroll: tongs::scroll::StickScroll::new(),
         osk_extent: (0, 0),
         osk_height: load_overrides().osk_height(),
         im: tongs::imbridge::ImTracker::default(),
@@ -3216,15 +3241,44 @@ async fn run_daemon() -> anyhow::Result<()> {
     }
     // OSK repeat ticker (spec 6.7 amendment): drives the model's
     // hold-to-repeat timers (stick stepping at its proportional
-    // rate, X Backspace, caret bumpers) on a 20 ms cadence.
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(20));
-        let (effects, extent) = match tick_shared.lock() {
-            Ok(mut sh) => (sh.osk.tick(Instant::now()), sh.osk_extent),
-            Err(_) => continue,
-        };
-        if !effects.is_empty() {
-            exec_osk_effects(effects, extent);
+    // rate, X Backspace, caret bumpers) on a 20 ms cadence. The
+    // same cadence drives the stick scroll engine (Dec 31,
+    // 2026): its arbitration gate is evaluated here, under the
+    // lock — shell mode, base layer, no panel holding the
+    // shell, no press-to-capture, and the OSK down. While the
+    // OSK is up the ui_* stream belongs to the stepper and the
+    // engine is halted, so the stick never scrolls the app
+    // behind the keyboard.
+    std::thread::spawn(move || {
+        let mut last = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(20));
+            let now = Instant::now();
+            let dt = now.duration_since(last);
+            last = now;
+            let (effects, extent, scroll_out) = match tick_shared.lock() {
+                Ok(mut sh) => {
+                    let fx = sh.osk.tick(now);
+                    let scroll_enabled = sh.mode == Mode::Shell
+                        && sh.layer == 0
+                        && sh.panel.is_empty()
+                        && !sh.capture.active
+                        && !osk_shown();
+                    let out = sh.scroll.tick(now, dt, scroll_enabled);
+                    (fx, sh.osk_extent, out)
+                }
+                Err(_) => continue,
+            };
+            if !effects.is_empty() {
+                exec_osk_effects(effects, extent);
+            }
+            match scroll_out {
+                tongs::scroll::Output::Scroll(dx, dy) => {
+                    tongs::vpointer::scroll(dx, dy)
+                }
+                tongs::scroll::Output::Stop => tongs::vpointer::scroll_stop(),
+                tongs::scroll::Output::Idle => {}
+            }
         }
     });
     // The reconciler keeps every composite device on the current

@@ -286,24 +286,29 @@ impl Target {
                 // (spec 6.7 amendment; X hold never toggles the
                 // OSK, Q5).
                 "ui_action" => "Backspace".to_string(),
-                // OSK step-mode events (spec 6.7 amendment): the
-                // niello-osk profile's controls while wvkbd is up.
-                // Since Dec 29, 2026 the four step events are the
-                // LEFT STICK's alone (proportional stepping); the
-                // osk profile's D-pad binds plain keyboard arrows,
-                // which read back through the keyboard-target
-                // labels above (KeyUp -> "Up", and so on). The
-                // step events use InputPlumber's BUILT-IN
-                // directional action names (ui_up & friends):
-                // they are the only names an axis source can
+                // The left stick's deflection stream (spec 6.7
+                // amendment; Dec 31, 2026): InputPlumber's
+                // BUILT-IN directional action names (ui_up &
+                // friends) are the only names an axis source can
                 // deliver values under — a custom dbus name on
                 // an axis mapping is silently dropped inside
                 // InputPlumber 0.86.1 (root-caused Dec 29, 2026;
-                // see osk.rs stick_event).
-                "ui_up" => "Keyboard: step up".to_string(),
-                "ui_down" => "Keyboard: step down".to_string(),
-                "ui_left" => "Keyboard: step left".to_string(),
-                "ui_right" => "Keyboard: step right".to_string(),
+                // see osk.rs stick_event). Two profiles bind
+                // them, and Tongs routes the stream by state:
+                // in niello-shell (OSK down) it is stick SCROLL
+                // in both axes (scroll.rs); in niello-osk (OSK
+                // up) the same events step the keyboard, the
+                // stick being the OSK's only navigator since
+                // Dec 29, 2026 (the osk profile's D-pad binds
+                // plain keyboard arrows, which read back
+                // through the keyboard-target labels above). The
+                // label names the shell meaning, the one a
+                // profile editor is arranging; the OSK meaning
+                // is fixed by the osk profile itself.
+                "ui_up" => "Scroll up".to_string(),
+                "ui_down" => "Scroll down".to_string(),
+                "ui_left" => "Scroll left".to_string(),
+                "ui_right" => "Scroll right".to_string(),
                 "ui_osk_confirm" => "Keyboard: press key".to_string(),
                 "ui_osk_shift" => "Keyboard: Shift".to_string(),
                 "ui_osk_enter" => "Keyboard: Enter".to_string(),
@@ -985,11 +990,14 @@ mod tests {
         assert_eq!(spec("left_stick_left"), "dbus:ui_left");
         assert_eq!(spec("left_stick_right"), "dbus:ui_right");
         // The D-pad's panel labels are the arrow names, via
-        // the keyboard-target rendering.
+        // the keyboard-target rendering. The stick's label
+        // names its shell meaning (scroll); in this profile
+        // the same target is the OSK's step event (see the
+        // label table in Target::label).
         let label = |id: &str| binding_label(&binding_of(&doc, control(id).unwrap()));
         assert_eq!(label("dpad_up"), "Up");
         assert_eq!(label("dpad_left"), "Left");
-        assert_eq!(label("left_stick_up"), "Keyboard: step up");
+        assert_eq!(label("left_stick_up"), "Scroll up");
     }
 
     #[test]
@@ -1025,6 +1033,18 @@ mod tests {
         assert_eq!(spec("left_bumper"), "mouse:wheel:down");
         assert_eq!(spec("right_stick"), "mouse:motion");
         assert_eq!(spec("dpad_up"), "keyboard:KeyF15");
+        // The shell stick is scroll, not arrows (Dec 31,
+        // 2026): the four directions bind the built-in ui_*
+        // deflection events, and Tongs turns the stream into
+        // pointer scroll in both axes (scroll.rs). Binding
+        // keyboard arrows here again would silently restore
+        // the old behaviour — vertical caret-following that
+        // merely looks like scroll, and no horizontal scroll
+        // at all (Gabriel's report).
+        assert_eq!(spec("left_stick_up"), "dbus:ui_up");
+        assert_eq!(spec("left_stick_down"), "dbus:ui_down");
+        assert_eq!(spec("left_stick_left"), "dbus:ui_left");
+        assert_eq!(spec("left_stick_right"), "dbus:ui_right");
     }
 
     #[test]

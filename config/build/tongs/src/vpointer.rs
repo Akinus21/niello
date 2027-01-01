@@ -12,7 +12,10 @@
 //! pointer, and serves move/click commands from the daemon.
 //! motion_absolute takes coordinates within an explicit extent
 //! (the output's logical size), so placement is exact and
-//! acceleration-free by construction.
+//! acceleration-free by construction. Since Dec 31, 2026 it
+//! also serves scroll frames (axis events) for the shell
+//! profile's left-stick scrolling (scroll.rs): the OSK is the
+//! actuator's first consumer, not its only one.
 //!
 //! The public functions are fire-and-forget except probe(),
 //! which the OSK show path uses to decide whether step mode may
@@ -44,6 +47,11 @@ enum Cmd {
         y: f64,
     },
     Click,
+    Scroll {
+        dx: f64,
+        dy: f64,
+    },
+    ScrollStop,
 }
 
 pub struct Actuator {
@@ -83,6 +91,20 @@ pub fn move_to(extent: (u32, u32), x: f64, y: f64) {
 /// Left-click at the resting pointer position.
 pub fn click() {
     let _ = actuator().tx.send(Cmd::Click);
+}
+
+/// One frame of smooth scroll at the resting pointer
+/// position (stick scroll, scroll.rs): dx/dy are wl_pointer
+/// axis deltas (positive dy scrolls down, positive dx
+/// right), emitted as a continuous-source burst frame.
+pub fn scroll(dx: f64, dy: f64) {
+    let _ = actuator().tx.send(Cmd::Scroll { dx, dy });
+}
+
+/// End a scroll burst (axis_stop on both axes), so clients
+/// close out kinetic / smoothed scrolling cleanly.
+pub fn scroll_stop() {
+    let _ = actuator().tx.send(Cmd::ScrollStop);
 }
 
 // ── Actuator thread ─────────────────────────────────────────────
@@ -181,6 +203,29 @@ impl Session {
         self.flush()
     }
 
+    fn scroll(&mut self, dx: f64, dy: f64) -> bool {
+        use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
+        let t = self.now_ms();
+        self.pointer.axis_source(AxisSource::Continuous);
+        if dy != 0.0 {
+            self.pointer.axis(t, Axis::VerticalScroll, dy);
+        }
+        if dx != 0.0 {
+            self.pointer.axis(t, Axis::HorizontalScroll, dx);
+        }
+        self.pointer.frame();
+        self.flush()
+    }
+
+    fn scroll_stop(&mut self) -> bool {
+        use wayland_client::protocol::wl_pointer::Axis;
+        let t = self.now_ms();
+        self.pointer.axis_stop(t, Axis::VerticalScroll);
+        self.pointer.axis_stop(t, Axis::HorizontalScroll);
+        self.pointer.frame();
+        self.flush()
+    }
+
     fn roundtrip(&mut self) -> bool {
         self.queue.roundtrip(&mut self.state).is_ok()
     }
@@ -227,6 +272,27 @@ fn run(rx: Receiver<Cmd>) {
                 };
                 if !ok {
                     session = None;
+                }
+            }
+            Cmd::Scroll { dx, dy } => {
+                if session.is_none() {
+                    session = Session::connect();
+                }
+                let ok = match &mut session {
+                    Some(s) => s.scroll(dx, dy),
+                    None => false,
+                };
+                if !ok {
+                    session = None;
+                }
+            }
+            Cmd::ScrollStop => {
+                // No live session means no burst was ever
+                // delivered; a stop would be meaningless.
+                if let Some(s) = &mut session {
+                    if !s.scroll_stop() {
+                        session = None;
+                    }
                 }
             }
         }

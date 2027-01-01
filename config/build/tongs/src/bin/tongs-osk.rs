@@ -127,13 +127,25 @@ fn grid_for(layer: &str) -> &'static [&'static [KeyDef]] {
 // the leftmost column; char_at tests 0x01 << col). Glyphs for
 // A-Z, 0-9 and common punctuation; anything else renders as
 // an outline box (see draw_char).
+//
+// The table was NOT uniformly authored in that convention:
+// B and D were written MSB-first and P and R carried
+// MSB-first bowl rows over LSB-first stems, so when the
+// renderer was corrected to LSB-first (1c75a5d) those four
+// kept mirrored bowls — visible as the backwards B on the
+// BKSP and TAB keys — and '3' was malformed under both
+// conventions (a descending diagonal over a small bowl).
+// All entries below are now LSB-first and are pinned
+// pixel-for-pixel by the golden sweep in the tests: every
+// glyph the surface can draw has a hand-authored expected
+// bitmap there, and a single wrong glyph fails the suite.
 
 fn glyph(c: char) -> [u8; 7] {
     match c {
         'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'B' => [0x0F, 0x11, 0x11, 0x0F, 0x11, 0x11, 0x0F],
         'C' => [0x0E, 0x11, 0x01, 0x01, 0x01, 0x11, 0x0E],
-        'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
+        'D' => [0x0F, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0F],
         'E' => [0x1F, 0x01, 0x01, 0x0F, 0x01, 0x01, 0x1F],
         'F' => [0x1F, 0x01, 0x01, 0x0F, 0x01, 0x01, 0x01],
         'G' => [0x0E, 0x11, 0x01, 0x19, 0x11, 0x11, 0x0E],
@@ -145,9 +157,9 @@ fn glyph(c: char) -> [u8; 7] {
         'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
         'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
         'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x01, 0x01, 0x01],
+        'P' => [0x0F, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x01],
         'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x09, 0x0D],
-        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x05, 0x09, 0x11],
+        'R' => [0x0F, 0x11, 0x11, 0x0F, 0x05, 0x09, 0x11],
         'S' => [0x0F, 0x01, 0x02, 0x0E, 0x10, 0x10, 0x0F],
         'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
@@ -159,7 +171,7 @@ fn glyph(c: char) -> [u8; 7] {
         '0' => [0x0E, 0x11, 0x19, 0x15, 0x13, 0x11, 0x0E],
         '1' => [0x04, 0x06, 0x04, 0x04, 0x04, 0x04, 0x0E],
         '2' => [0x0E, 0x11, 0x10, 0x08, 0x04, 0x02, 0x1F],
-        '3' => [0x1F, 0x08, 0x04, 0x02, 0x11, 0x0E, 0x00],
+        '3' => [0x0F, 0x10, 0x10, 0x0E, 0x10, 0x10, 0x0F],
         '4' => [0x08, 0x0C, 0x0A, 0x09, 0x1F, 0x08, 0x08],
         '5' => [0x1F, 0x01, 0x0F, 0x10, 0x10, 0x11, 0x0E],
         '6' => [0x08, 0x04, 0x02, 0x0F, 0x11, 0x11, 0x0E],
@@ -167,8 +179,8 @@ fn glyph(c: char) -> [u8; 7] {
         '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
         '9' => [0x0E, 0x11, 0x11, 0x1E, 0x10, 0x08, 0x06],
         '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
-        ',' => [0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08],
-        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x02],
+        '\'' => [0x04, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00],
         '"' => [0x0A, 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00],
         '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
         '?' => [0x0E, 0x11, 0x10, 0x08, 0x04, 0x00, 0x04],
@@ -186,7 +198,7 @@ fn glyph(c: char) -> [u8; 7] {
         '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
         '@' => [0x0E, 0x11, 0x17, 0x15, 0x17, 0x01, 0x0E],
         ':' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00],
-        ';' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08],
+        ';' => [0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x02],
         '<' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
         '>' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
         '`' => [0x02, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
@@ -889,6 +901,620 @@ mod tests {
         assert!(lit(&fb, 4, 0), "/ must reach the top right");
         assert!(lit(&fb, 0, 6), "/ must start at the bottom left");
         assert!(!lit(&fb, 0, 0), "/ top left must be empty");
+    }
+
+    /// Golden sweep (Jan 1, 2027): hand-authored expected
+    /// bitmaps for EVERY glyph the surface can draw, compared
+    /// pixel-for-pixel against the real char_at path. The
+    /// earlier regression pinned only L, E, C and / — all from
+    /// the table's LSB-authored majority — while B, D, P, R
+    /// (authored MSB-first, in whole or in their bowl rows)
+    /// and a malformed '3' survived both that test and the
+    /// bit-order fix, and Gabriel caught them by eye on the
+    /// device. This sweep exists so a single wrong glyph
+    /// anywhere in the table fails the suite. The art below
+    /// is written by hand from what each character must look
+    /// like; it is NOT generated from the table.
+    const EXPECTED: &[(char, [&str; 7])] = &[
+        (
+            'A',
+            [
+                ".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+            ],
+        ),
+        (
+            'B',
+            [
+                "####.", "#...#", "#...#", "####.", "#...#", "#...#", "####.",
+            ],
+        ),
+        (
+            'C',
+            [
+                ".###.", "#...#", "#....", "#....", "#....", "#...#", ".###.",
+            ],
+        ),
+        (
+            'D',
+            [
+                "####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####.",
+            ],
+        ),
+        (
+            'E',
+            [
+                "#####", "#....", "#....", "####.", "#....", "#....", "#####",
+            ],
+        ),
+        (
+            'F',
+            [
+                "#####", "#....", "#....", "####.", "#....", "#....", "#....",
+            ],
+        ),
+        (
+            'G',
+            [
+                ".###.", "#...#", "#....", "#..##", "#...#", "#...#", ".###.",
+            ],
+        ),
+        (
+            'H',
+            [
+                "#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#",
+            ],
+        ),
+        (
+            'I',
+            [
+                ".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###.",
+            ],
+        ),
+        (
+            'J',
+            [
+                "..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##..",
+            ],
+        ),
+        (
+            'K',
+            [
+                "#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#",
+            ],
+        ),
+        (
+            'L',
+            [
+                "#....", "#....", "#....", "#....", "#....", "#....", "#####",
+            ],
+        ),
+        (
+            'M',
+            [
+                "#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#",
+            ],
+        ),
+        (
+            'N',
+            [
+                "#...#", "#..##", "#.#.#", "##..#", "#...#", "#...#", "#...#",
+            ],
+        ),
+        (
+            'O',
+            [
+                ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+            ],
+        ),
+        (
+            'P',
+            [
+                "####.", "#...#", "#...#", "####.", "#....", "#....", "#....",
+            ],
+        ),
+        (
+            'Q',
+            [
+                ".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", "#.##.",
+            ],
+        ),
+        (
+            'R',
+            [
+                "####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#",
+            ],
+        ),
+        (
+            'S',
+            [
+                "####.", "#....", ".#...", ".###.", "....#", "....#", "####.",
+            ],
+        ),
+        (
+            'T',
+            [
+                "#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#..",
+            ],
+        ),
+        (
+            'U',
+            [
+                "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###.",
+            ],
+        ),
+        (
+            'V',
+            [
+                "#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#..",
+            ],
+        ),
+        (
+            'W',
+            [
+                "#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#",
+            ],
+        ),
+        (
+            'X',
+            [
+                "#...#", ".#.#.", "..#..", "..#..", "..#..", ".#.#.", "#...#",
+            ],
+        ),
+        (
+            'Y',
+            [
+                "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#..", "..#..",
+            ],
+        ),
+        (
+            'Z',
+            [
+                "#####", "....#", "...#.", "..#..", ".#...", "#....", "#####",
+            ],
+        ),
+        (
+            '0',
+            [
+                ".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###.",
+            ],
+        ),
+        (
+            '1',
+            [
+                "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###.",
+            ],
+        ),
+        (
+            '2',
+            [
+                ".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####",
+            ],
+        ),
+        (
+            '3',
+            [
+                "####.", "....#", "....#", ".###.", "....#", "....#", "####.",
+            ],
+        ),
+        (
+            '4',
+            [
+                "...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#.",
+            ],
+        ),
+        (
+            '5',
+            [
+                "#####", "#....", "####.", "....#", "....#", "#...#", ".###.",
+            ],
+        ),
+        (
+            '6',
+            [
+                "...#.", "..#..", ".#...", "####.", "#...#", "#...#", ".###.",
+            ],
+        ),
+        (
+            '7',
+            [
+                "#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#...",
+            ],
+        ),
+        (
+            '8',
+            [
+                ".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###.",
+            ],
+        ),
+        (
+            '9',
+            [
+                ".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##..",
+            ],
+        ),
+        (
+            '.',
+            [
+                ".....", ".....", ".....", ".....", ".....", "..##.", "..##.",
+            ],
+        ),
+        (
+            ',',
+            [
+                ".....", ".....", ".....", ".....", "..##.", "..#..", ".#...",
+            ],
+        ),
+        (
+            '\'',
+            [
+                "..#..", "..#..", ".#...", ".....", ".....", ".....", ".....",
+            ],
+        ),
+        (
+            '"',
+            [
+                ".#.#.", ".#.#.", ".#.#.", ".....", ".....", ".....", ".....",
+            ],
+        ),
+        (
+            '!',
+            [
+                "..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#..",
+            ],
+        ),
+        (
+            '?',
+            [
+                ".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#..",
+            ],
+        ),
+        (
+            '-',
+            [
+                ".....", ".....", ".....", "#####", ".....", ".....", ".....",
+            ],
+        ),
+        (
+            '_',
+            [
+                ".....", ".....", ".....", ".....", ".....", ".....", "#####",
+            ],
+        ),
+        (
+            '/',
+            [
+                "....#", "...#.", "...#.", "..#..", ".#...", ".#...", "#....",
+            ],
+        ),
+        (
+            '\\',
+            [
+                "#....", ".#...", ".#...", "..#..", "...#.", "...#.", "....#",
+            ],
+        ),
+        (
+            '(',
+            [
+                "...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#.",
+            ],
+        ),
+        (
+            ')',
+            [
+                ".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#...",
+            ],
+        ),
+        (
+            '[',
+            [
+                ".###.", ".#...", ".#...", ".#...", ".#...", ".#...", ".###.",
+            ],
+        ),
+        (
+            ']',
+            [
+                ".###.", "...#.", "...#.", "...#.", "...#.", "...#.", ".###.",
+            ],
+        ),
+        (
+            '=',
+            [
+                ".....", ".....", "#####", ".....", "#####", ".....", ".....",
+            ],
+        ),
+        (
+            '+',
+            [
+                ".....", "..#..", "..#..", "#####", "..#..", "..#..", ".....",
+            ],
+        ),
+        (
+            '*',
+            [
+                ".....", "..#..", "#.#.#", ".###.", "#.#.#", "..#..", ".....",
+            ],
+        ),
+        (
+            '#',
+            [
+                ".#.#.", ".#.#.", "#####", ".#.#.", "#####", ".#.#.", ".#.#.",
+            ],
+        ),
+        (
+            '@',
+            [
+                ".###.", "#...#", "###.#", "#.#.#", "###.#", "#....", ".###.",
+            ],
+        ),
+        (
+            ':',
+            [
+                ".....", "..##.", "..##.", ".....", "..##.", "..##.", ".....",
+            ],
+        ),
+        (
+            ';',
+            [
+                ".....", "..##.", "..##.", ".....", "..##.", "..#..", ".#...",
+            ],
+        ),
+        (
+            '<',
+            [
+                "...#.", "..#..", ".#...", "#....", ".#...", "..#..", "...#.",
+            ],
+        ),
+        (
+            '>',
+            [
+                ".#...", "..#..", "...#.", "....#", "...#.", "..#..", ".#...",
+            ],
+        ),
+        (
+            '`',
+            [
+                ".#...", "..#..", "...#.", ".....", ".....", ".....", ".....",
+            ],
+        ),
+        (
+            '~',
+            [
+                ".....", ".....", "...#.", "#.#.#", ".#...", ".....", ".....",
+            ],
+        ),
+        (
+            '%',
+            [
+                "##...", "##..#", "...#.", "..#..", ".#...", "#..##", "...##",
+            ],
+        ),
+        (
+            '&',
+            [
+                ".##..", "#..#.", "#.#..", ".#...", "#.#.#", "#..#.", ".##.#",
+            ],
+        ),
+        (
+            '$',
+            [
+                "..#..", "####.", "#.#..", ".###.", "..#.#", "####.", "..#..",
+            ],
+        ),
+        (
+            ' ',
+            [
+                ".....", ".....", ".....", ".....", ".....", ".....", ".....",
+            ],
+        ),
+        // The fallback for any unmapped char (here: 'é') is
+        // the outline box.
+        (
+            'é',
+            [
+                "#####", "#...#", "#...#", "#...#", "#...#", "#...#", "#####",
+            ],
+        ),
+    ];
+
+    /// Every character the glyph() table maps, as one string
+    /// (plus ' ' and an unmapped char for the box). If a glyph
+    /// is added to the table without a golden expectation
+    /// here, this list and EXPECTED drift apart and the
+    /// coverage test fails.
+    const TABLE_CHARS: &str =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,'\"!?-_\\/()[]=+*#@:;<>`~%&$ é";
+
+    fn render_glyph(c: char) -> [String; 7] {
+        let mut fb = Fb {
+            pixels: vec![0u8; (5 * 7 * 4) as usize],
+            w: 5,
+            h: 7,
+        };
+        fb.char_at(0, 0, c, 1, 0xFFFFFFFF);
+        std::array::from_fn(|row| {
+            (0..5)
+                .map(|col| if lit(&fb, col, row as i32) { '#' } else { '.' })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn every_glyph_matches_its_golden_bitmap() {
+        for (c, art) in EXPECTED {
+            let got = render_glyph(*c);
+            assert_eq!(
+                got,
+                *art,
+                "glyph {c:?} renders wrong:\n{}\nexpected:\n{}",
+                got.join("\n"),
+                art.join("\n")
+            );
+        }
+    }
+
+    #[test]
+    fn golden_sweep_covers_the_whole_table() {
+        assert_eq!(
+            EXPECTED.len(),
+            TABLE_CHARS.chars().count(),
+            "EXPECTED and TABLE_CHARS have drifted apart"
+        );
+        for c in TABLE_CHARS.chars() {
+            assert!(
+                EXPECTED.iter().any(|(e, _)| *e == c),
+                "no golden expectation for glyph {c:?}"
+            );
+        }
+        // Every mapped char must actually be looked up: a
+        // char whose render equals the box while its
+        // expectation is not the box is caught above; also
+        // pin that distinct table chars do not collapse onto
+        // one bitmap (a copy-paste error in the table).
+        let mut seen: Vec<([String; 7], char)> = Vec::new();
+        for c in TABLE_CHARS.chars() {
+            if c == ' ' || c == 'é' {
+                continue;
+            }
+            let got = render_glyph(c);
+            assert!(
+                !seen.iter().any(|(g, _)| *g == got),
+                "glyph {c:?} renders identically to an earlier glyph"
+            );
+            seen.push((got, c));
+        }
+    }
+
+    /// Every string the surface can be asked to draw from
+    /// the model — all display labels on all layers, in
+    /// shift and unshift state, plus every pad badge — must
+    /// consist only of glyphs with golden expectations, so
+    /// the golden sweep above really does cover every label.
+    #[test]
+    fn every_surface_label_uses_golden_glyphs() {
+        let mut labels: Vec<String> = Vec::new();
+        for grid in [LANDSCAPE, SPECIAL, EMOJI] {
+            for row in grid {
+                for kd in *row {
+                    if kd.kind == KeyKind::Text {
+                        // Emoji cells render as colour
+                        // tiles, never as font text.
+                        continue;
+                    }
+                    for shift in [false, true] {
+                        let st = SurfState {
+                            shift,
+                            caps: shift,
+                            ..SurfState::default()
+                        };
+                        labels.push(display_label(kd, &st));
+                    }
+                    if let Some(badge) = badge_for(kd) {
+                        labels.push(badge.to_string());
+                    }
+                }
+            }
+        }
+        assert!(labels.iter().any(|l| l == "BKSP"));
+        assert!(labels.iter().any(|l| l == "Tab"));
+        assert!(labels.iter().any(|l| l == "?123"));
+        for label in &labels {
+            for c in label.chars() {
+                let up = c.to_ascii_uppercase();
+                assert!(
+                    EXPECTED.iter().any(|(e, _)| *e == up),
+                    "label {label:?} uses glyph {c:?} with no golden expectation"
+                );
+            }
+        }
+    }
+
+    fn write_ppm(fb: &Fb, path: &std::path::Path) {
+        // Fb pixels are BGRA (little-endian ARGB words).
+        let mut out = format!("P6\n{} {}\n255\n", fb.w, fb.h).into_bytes();
+        for px in fb.pixels.chunks_exact(4) {
+            out.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+        std::fs::write(path, out).expect("write sweep ppm");
+    }
+
+    /// Sweep dump for human/agent reading (not part of the
+    /// pass/fail suite): with OSK_SWEEP_DIR set, render the
+    /// glyph atlas and every layer through the real draw()
+    /// into that directory as PPMs, plus an index of the
+    /// atlas layout. Run it, convert to PNG, and READ the
+    /// result glyph by glyph.
+    #[test]
+    fn dump_sweep() {
+        let Ok(dir) = std::env::var("OSK_SWEEP_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("create sweep dir");
+        // Atlas: EXPECTED order, 8 per row, scale 8, cells
+        // separated by gaps; index file maps cell -> char.
+        let scale = 8;
+        let cols = 8usize;
+        let cell_w = 6 * scale + 16;
+        let cell_h = 8 * scale + 16;
+        let rows = EXPECTED.len().div_ceil(cols);
+        let mut fb = Fb {
+            pixels: vec![0u8; (cols * cell_w as usize) * (rows * cell_h as usize) * 4],
+            w: cols as i32 * cell_w,
+            h: rows as i32 * cell_h,
+        };
+        fb.rect(0, 0, fb.w, fb.h, BG);
+        let mut index = String::new();
+        for (i, (c, _)) in EXPECTED.iter().enumerate() {
+            let cx = (i % cols) as i32 * cell_w + 8;
+            let cy = (i / cols) as i32 * cell_h + 8;
+            fb.char_at(cx, cy, *c, scale, FG);
+            index.push_str(&format!(
+                "cell {} (row {}, col {}): {:?}\n",
+                i,
+                i / cols,
+                i % cols,
+                c
+            ));
+        }
+        write_ppm(&fb, &dir.join("atlas.ppm"));
+        std::fs::write(dir.join("atlas-index.txt"), index).expect("write index");
+        // Full layers through the real draw().
+        let mk = |layer: &str, shift: bool| SurfState {
+            shown: true,
+            h: 216,
+            dock_top: false,
+            layer: layer.to_string(),
+            cell: (3, 4),
+            shift,
+            caps: false,
+            cands: Vec::new(),
+            popup: None,
+        };
+        for (name, st) in [
+            ("landscape", mk("Landscape", false)),
+            ("landscape-shift", mk("Landscape", true)),
+            ("special", mk("Special", false)),
+            ("emoji", mk("Emoji", false)),
+        ] {
+            let mut fb = Fb {
+                pixels: vec![0u8; (1280 * 216 * 4) as usize],
+                w: 1280,
+                h: 216,
+            };
+            draw(&mut fb, &st);
+            write_ppm(&fb, &dir.join(format!("layer-{name}.ppm")));
+        }
+        // Candidate bar + alternates popup state.
+        let mut st = mk("Landscape", false);
+        st.cands = vec!["the".into(), "that".into(), "they".into()];
+        st.popup = Some((1, vec!["a".into(), "à".into(), "á".into(), "â".into()]));
+        let mut fb = Fb {
+            pixels: vec![0u8; (1280 * 216 * 4) as usize],
+            w: 1280,
+            h: 216,
+        };
+        draw(&mut fb, &st);
+        write_ppm(&fb, &dir.join("layer-popup.ppm"));
     }
 
     #[test]

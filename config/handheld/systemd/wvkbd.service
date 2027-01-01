@@ -10,11 +10,12 @@ After=graphical-session.target
 # wvkbd handled it; 0.19.4 dies on SIGRTMIN (verified on device
 # Dec 22, 2026: exit status 163, crash loop). Spec 6.7's SIGRTMIN
 # note is an erratum against the pinned wvkbd.
-# -L 132 pins the landscape height (spec 6.7.3: 110 percent of
-# the upstream 120 default, Gabriel Dec 24, 2026). Tongs' OSK
+# -L 216 pins the landscape height (decision D3 of the
+# Steam-OSK replication spec, Dec 31, 2026: ~30 percent of
+# the 720-tall panel; was 132 per spec 6.7.3). Tongs' OSK
 # grid model reads the same value from [osk] height in
 # tongs.toml; the two must agree or the highlight lands wrong.
-ExecStart=/usr/bin/wvkbd-mobintl --hidden -L 132
+ExecStart=/usr/bin/wvkbd-mobintl --hidden -L 216
 Restart=on-failure
 RestartSec=2
 

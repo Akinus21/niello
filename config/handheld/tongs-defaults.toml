@@ -3,11 +3,13 @@
 
 # OSK height in logical pixels (spec 6.7.3), shared by the
 # wvkbd unit's -L flag and Tongs' step-mode grid model.
+# 216 (~30 percent of the 720-tall panel) per decision D3 of
+# the Steam-OSK replication spec (Dec 31, 2026).
 # auto_show: show the OSK automatically when a text field
 # gains focus (Tongs' input-method bridge); set false to keep
 # the OSK manual-only.
 [osk]
-height = 132
+height = 216
 auto_show = true
 
 # Hardware preferences (spec 9.1/9.4). Set in the USER file

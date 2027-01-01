@@ -114,7 +114,14 @@ const fn btn(
 pub const CONTROLS: &[Control] = &[
     // System (reserved: the shell's own lifelines)
     btn("guide", "Guide", "System", "Guide", true, "Guide"),
-    btn("quick_access", "Quick Access", "System", "Quick Access", true, "QuickAccess"),
+    btn(
+        "quick_access",
+        "Quick Access",
+        "System",
+        "Quick Access",
+        true,
+        "QuickAccess",
+    ),
     btn("select", "View", "System", "Select", true, "Select"),
     btn("start", "Menu", "System", "Menu", false, "Start"),
     // Face
@@ -124,12 +131,40 @@ pub const CONTROLS: &[Control] = &[
     btn("north", "Y", "Face", "Y Button", false, "North"),
     // D-Pad
     btn("dpad_up", "D-Pad Up", "D-Pad", "D-Up", false, "DPadUp"),
-    btn("dpad_down", "D-Pad Down", "D-Pad", "D-Down", false, "DPadDown"),
-    btn("dpad_left", "D-Pad Left", "D-Pad", "D-Left", false, "DPadLeft"),
-    btn("dpad_right", "D-Pad Right", "D-Pad", "D-Right", false, "DPadRight"),
+    btn(
+        "dpad_down",
+        "D-Pad Down",
+        "D-Pad",
+        "D-Down",
+        false,
+        "DPadDown",
+    ),
+    btn(
+        "dpad_left",
+        "D-Pad Left",
+        "D-Pad",
+        "D-Left",
+        false,
+        "DPadLeft",
+    ),
+    btn(
+        "dpad_right",
+        "D-Pad Right",
+        "D-Pad",
+        "D-Right",
+        false,
+        "DPadRight",
+    ),
     // Shoulders
     btn("left_bumper", "LB", "Shoulders", "LB", false, "LeftBumper"),
-    btn("right_bumper", "RB", "Shoulders", "RB", false, "RightBumper"),
+    btn(
+        "right_bumper",
+        "RB",
+        "Shoulders",
+        "RB",
+        false,
+        "RightBumper",
+    ),
     Control {
         id: "left_trigger",
         display: "LT",
@@ -148,7 +183,14 @@ pub const CONTROLS: &[Control] = &[
     },
     // Sticks
     btn("left_stick_click", "L3", "Sticks", "L3", false, "LeftStick"),
-    btn("right_stick_click", "R3", "Sticks", "R3", false, "RightStick"),
+    btn(
+        "right_stick_click",
+        "R3",
+        "Sticks",
+        "R3",
+        false,
+        "RightStick",
+    ),
     Control {
         id: "left_stick_up",
         display: "Left Stick Up",
@@ -357,35 +399,23 @@ impl Target {
                 return Value::Mapping(single("dbus", Value::String(event)));
             }
             Target::MouseButton(b) => {
-                inner.insert(
-                    Value::String("button".into()),
-                    Value::String(b.clone()),
-                );
+                inner.insert(Value::String("button".into()), Value::String(b.clone()));
                 Value::Mapping(inner)
             }
             Target::MouseWheel(d) => {
                 let mut wheel = Mapping::new();
-                wheel.insert(
-                    Value::String("direction".into()),
-                    Value::String(d.clone()),
-                );
+                wheel.insert(Value::String("direction".into()), Value::String(d.clone()));
                 inner.insert(Value::String("wheel".into()), Value::Mapping(wheel));
                 Value::Mapping(inner)
             }
             Target::MouseMotion => {
                 let mut motion = Mapping::new();
-                motion.insert(
-                    Value::String("speed_pps".into()),
-                    Value::Number(800.into()),
-                );
+                motion.insert(Value::String("speed_pps".into()), Value::Number(800.into()));
                 inner.insert(Value::String("motion".into()), Value::Mapping(motion));
                 Value::Mapping(inner)
             }
             Target::GamepadButton(b) => {
-                inner.insert(
-                    Value::String("button".into()),
-                    Value::String(b.clone()),
-                );
+                inner.insert(Value::String("button".into()), Value::String(b.clone()));
                 Value::Mapping(inner)
             }
         };
@@ -510,10 +540,7 @@ pub fn source_yaml(c: &Control) -> Value {
     let mut gamepad = Mapping::new();
     match c.source {
         SourceKind::Button(b) => {
-            gamepad.insert(
-                Value::String("button".into()),
-                Value::String(b.into()),
-            );
+            gamepad.insert(Value::String("button".into()), Value::String(b.into()));
         }
         SourceKind::Trigger(t) => {
             let mut trig = Mapping::new();
@@ -563,12 +590,14 @@ fn source_matches(v: &Value, c: &Control) -> bool {
     };
     match c.source {
         SourceKind::Button(b) => get(gamepad, "button").as_deref() == Some(b),
-        SourceKind::Trigger(t) => gamepad
-            .get(Value::String("trigger".into()))
-            .and_then(|x| x.as_mapping())
-            .and_then(|m| get(m, "name"))
-            .as_deref()
-            == Some(t),
+        SourceKind::Trigger(t) => {
+            gamepad
+                .get(Value::String("trigger".into()))
+                .and_then(|x| x.as_mapping())
+                .and_then(|m| get(m, "name"))
+                .as_deref()
+                == Some(t)
+        }
         SourceKind::AxisDir(axis, dir) => {
             let Some(ax) = gamepad
                 .get(Value::String("axis".into()))
@@ -576,8 +605,7 @@ fn source_matches(v: &Value, c: &Control) -> bool {
             else {
                 return false;
             };
-            get(ax, "name").as_deref() == Some(axis)
-                && get(ax, "direction").as_deref() == Some(dir)
+            get(ax, "name").as_deref() == Some(axis) && get(ax, "direction").as_deref() == Some(dir)
         }
         SourceKind::Axis(axis) => {
             let Some(ax) = gamepad
@@ -615,7 +643,9 @@ pub fn binding_of(doc: &Value, c: &Control) -> Vec<Target> {
         return Vec::new();
     };
     for entry in seq {
-        let Some(em) = entry.as_mapping() else { continue };
+        let Some(em) = entry.as_mapping() else {
+            continue;
+        };
         let Some(src) = em.get(Value::String("source_event".into())) else {
             continue;
         };
@@ -725,10 +755,10 @@ fn sync_target_devices(doc: &mut Value) {
 
 pub fn load_effective(name: &str) -> Result<(Value, PathBuf)> {
     let path = effective_profile_path(name);
-    let text = std::fs::read_to_string(&path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    let doc: Value = serde_yaml::from_str(&text)
-        .with_context(|| format!("parsing {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let doc: Value =
+        serde_yaml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
     Ok((doc, path))
 }
 
@@ -1001,6 +1031,42 @@ mod tests {
     }
 
     #[test]
+    fn osk_profile_badge_buttons_use_inputplumber_vocabulary() {
+        // Jan 1, 2027: the whole OSK badge row was dead on the
+        // physical pad. The profile targeted custom ui_osk_*
+        // DBus names, but InputPlumber 0.86.1's DBus target can
+        // only emit its fixed vocabulary (the TargetCapabilities
+        // set, read back live from the device); a target outside
+        // it loads silently and is never emitted. The badge
+        // buttons therefore emit vocabulary names and the
+        // daemon translates them back while the OSK is shown
+        // (main.rs osk_vocab_event — the two must stay in step).
+        // X (ui_action), Guide, Quick Access, View and L3 were
+        // already vocabulary names and are unchanged.
+        let doc: Value = serde_yaml::from_str(SHIPPED_OSK).unwrap();
+        let spec = |id: &str| binding_spec(&binding_of(&doc, control(id).unwrap()));
+        assert_eq!(spec("left_trigger"), "dbus:ui_l2");
+        assert_eq!(spec("right_trigger"), "dbus:ui_r2");
+        assert_eq!(spec("south"), "dbus:ui_accept");
+        assert_eq!(spec("east"), "dbus:ui_back");
+        assert_eq!(spec("north"), "dbus:ui_context");
+        assert_eq!(spec("start"), "dbus:ui_option");
+        assert_eq!(spec("left_bumper"), "dbus:ui_l1");
+        assert_eq!(spec("right_bumper"), "dbus:ui_r1");
+        assert_eq!(spec("west"), "dbus:ui_action");
+        // No mapping in the profile may target a ui_osk_* name:
+        // that is the undeliverable class itself.
+        for c in CONTROLS {
+            let s = spec(c.id);
+            assert!(
+                !s.starts_with("dbus:ui_osk_"),
+                "{} targets {s}, outside InputPlumber's DBus vocabulary",
+                c.id
+            );
+        }
+    }
+
+    #[test]
     fn table_covers_shipped_profile_sources() {
         // Every mapping in the shipped profile must be readable
         // through the control table, and every control must
@@ -1036,7 +1102,10 @@ mod tests {
         assert_eq!(spec("west"), "dbus:ui_action");
         assert_eq!(spec("south"), "keyboard:KeyEnter");
         assert_eq!(spec("east"), "keyboard:KeyEsc");
-        assert_eq!(spec("right_bumper"), "keyboard:KeyLeftMeta+keyboard:KeyLeftShift");
+        assert_eq!(
+            spec("right_bumper"),
+            "keyboard:KeyLeftMeta+keyboard:KeyLeftShift"
+        );
         assert_eq!(spec("right_trigger"), "mouse:button:Left");
         assert_eq!(spec("left_bumper"), "mouse:wheel:down");
         assert_eq!(spec("right_stick"), "mouse:motion");
@@ -1059,16 +1128,8 @@ mod tests {
     fn set_and_clear_binding() {
         let mut doc = shipped_doc();
         let l3 = control("left_stick_click").unwrap();
-        set_binding(
-            &mut doc,
-            l3,
-            parse_binding("keyboard:KeySpace").unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            binding_spec(&binding_of(&doc, l3)),
-            "keyboard:KeySpace"
-        );
+        set_binding(&mut doc, l3, parse_binding("keyboard:KeySpace").unwrap()).unwrap();
+        assert_eq!(binding_spec(&binding_of(&doc, l3)), "keyboard:KeySpace");
         set_binding(&mut doc, l3, None).unwrap();
         assert!(binding_of(&doc, l3).is_empty());
         // Untouched bindings survive.
@@ -1136,22 +1197,14 @@ mod tests {
     fn action_targets_ride_as_dbus_events_in_yaml() {
         let mut doc = shipped_doc();
         let l3 = control("left_stick_click").unwrap();
-        set_binding(
-            &mut doc,
-            l3,
-            parse_binding("niri:ToggleOverview").unwrap(),
-        )
-        .unwrap();
+        set_binding(&mut doc, l3, parse_binding("niri:ToggleOverview").unwrap()).unwrap();
         // The profile entry is a plain dbus target carrying the
         // catalogue event name...
         let text = serde_yaml::to_string(&doc).unwrap();
         assert!(text.contains("dbus"), "yaml: {text}");
         assert!(text.contains("niri_toggle_overview"), "yaml: {text}");
         // ...and reading it back resolves to the action spec.
-        assert_eq!(
-            binding_spec(&binding_of(&doc, l3)),
-            "niri:ToggleOverview"
-        );
+        assert_eq!(binding_spec(&binding_of(&doc, l3)), "niri:ToggleOverview");
         assert_eq!(
             binding_label(&binding_of(&doc, l3)),
             "Niri: Toggle Overview"
@@ -1167,9 +1220,10 @@ mod tests {
     fn yaml_roundtrip_preserves_unmanaged_content() {
         let mut doc = shipped_doc();
         // A field the surface does not know about must survive.
-        doc.as_mapping_mut()
-            .unwrap()
-            .insert(Value::String("x-custom".into()), Value::String("keep".into()));
+        doc.as_mapping_mut().unwrap().insert(
+            Value::String("x-custom".into()),
+            Value::String("keep".into()),
+        );
         set_binding(
             &mut doc,
             control("west").unwrap(),

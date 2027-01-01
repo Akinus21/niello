@@ -2,16 +2,33 @@
 # amendment, built Dec 28, 2026). The Tongs reconciler holds
 # this profile while wvkbd is shown and step mode is engaged
 # (precedence: capture > osk > keys layer > mode; intercept
-# stays PASS). Almost every control routes to Tongs over DBus
-# as a ui_osk_* event (plus the shared ui_action / ui_guide /
-# ui_quick / ui_osk): the daemon steps a highlight across
-# wvkbd's grid with its virtual-pointer actuator, and the
-# resting pointer is the highlight. The exceptions are the
-# D-pad, which sends plain keyboard arrow keys straight to
-# the focused app (it is the text caret while typing, NOT a
-# step source — Gabriel, Dec 29, 2026), and the right stick,
-# which stays a free pointer so the OSK remains usable by
-# pointer if step mode is ever off.
+# stays PASS). Almost every control routes to Tongs over DBus:
+# the daemon steps a highlight across wvkbd's grid with its
+# virtual-pointer actuator, and the resting pointer is the
+# highlight. The exceptions are the D-pad, which sends plain
+# keyboard arrow keys straight to the focused app (it is the
+# text caret while typing, NOT a step source — Gabriel,
+# Dec 29, 2026), and the right stick, which stays a free
+# pointer so the OSK remains usable by pointer if step mode
+# is ever off.
+#
+# DBus target names must come from InputPlumber's FIXED
+# vocabulary (root-caused Jan 1, 2027, the same class as the
+# stick's Dec 29, 2026 note below): the DBus target device
+# can only emit the names in its built-in set — the set its
+# TargetCapabilities property advertises (ui_accept, ui_back,
+# ui_context, ui_option, ui_l1, ui_l2, ui_r1, ui_r2, ui_l3,
+# ui_r3, ui_action, ui_guide, ui_quick, ui_quick2, ui_osk,
+# ui_select, ui_touch, ui_screenshot, the volume names, and
+# the stick's ui_up/down/left/right). This profile originally
+# targeted custom ui_osk_* names; InputPlumber loaded them
+# without a word and never emitted a single one, so the
+# entire badge row (LT, RT, A, B, Y, Menu, LB, RB) was dead
+# on the physical pad while every injection-hook proof
+# passed. The badge buttons below therefore emit vocabulary
+# names, and the daemon translates them back to its internal
+# ui_osk_* events while the OSK is shown (main.rs
+# osk_vocab_event; binds.rs pins this pairing by test).
 version: 1
 kind: DeviceProfile
 name: niello-osk
@@ -41,27 +58,31 @@ mapping:
     target_events:
       - dbus: ui_osk
   # Menu switches the wvkbd layer (letters <-> symbols).
+  # Emits the vocabulary name ui_option (see the header note);
+  # the daemon translates it to ui_osk_layer while shown.
   - name: Menu
     source_event:
       gamepad:
         button: Start
     target_events:
-      - dbus: ui_osk_layer
+      - dbus: ui_option
 
   # Buttons: A = Enter, B = dismiss, X = Backspace (tap; hold
-  # repeats, handled by Tongs), Y = Space.
+  # repeats, handled by Tongs), Y = Space. A/B/Y emit
+  # vocabulary names (ui_accept / ui_back / ui_context); X's
+  # ui_action was already a vocabulary name.
   - name: A Button
     source_event:
       gamepad:
         button: South
     target_events:
-      - dbus: ui_osk_enter
+      - dbus: ui_accept
   - name: B Button
     source_event:
       gamepad:
         button: East
     target_events:
-      - dbus: ui_osk_dismiss
+      - dbus: ui_back
   - name: X Button
     source_event:
       gamepad:
@@ -73,7 +94,7 @@ mapping:
       gamepad:
         button: North
     target_events:
-      - dbus: ui_osk_space
+      - dbus: ui_context
 
   # D-pad is the text caret while typing: plain arrow keys
   # to the focused app, the same keys the shell profile's
@@ -172,7 +193,9 @@ mapping:
       - dbus: ui_down
 
   # Triggers: LT = one-shot Shift, RT = press the highlighted
-  # key.
+  # key. They emit the vocabulary trigger names ui_l2 / ui_r2
+  # (see the header note); the daemon translates them to
+  # ui_osk_shift / ui_osk_confirm while the OSK is shown.
   - name: Left Trigger
     source_event:
       gamepad:
@@ -180,7 +203,7 @@ mapping:
           name: LeftTrigger
           deadzone: 0.2
     target_events:
-      - dbus: ui_osk_shift
+      - dbus: ui_l2
   - name: Right Trigger
     source_event:
       gamepad:
@@ -188,22 +211,23 @@ mapping:
           name: RightTrigger
           deadzone: 0.2
     target_events:
-      - dbus: ui_osk_confirm
+      - dbus: ui_r2
 
   # Bumpers move the text caret (hold repeats, handled by
-  # Tongs).
+  # Tongs). Vocabulary names ui_l1 / ui_r1, translated to
+  # ui_osk_caret_left / ui_osk_caret_right by the daemon.
   - name: LB
     source_event:
       gamepad:
         button: LeftBumper
     target_events:
-      - dbus: ui_osk_caret_left
+      - dbus: ui_l1
   - name: RB
     source_event:
       gamepad:
         button: RightBumper
     target_events:
-      - dbus: ui_osk_caret_right
+      - dbus: ui_r1
 
   # Right stick stays the free pointer: InputPlumber's
   # relative mouse, as it was before Dec 29, 2026. For a few

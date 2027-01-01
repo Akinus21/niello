@@ -1531,20 +1531,65 @@ fn handle_witness_event(shared: &Arc<Mutex<Shared>>, event: tongs::witness::Witn
     }
 }
 
+/// Translate one of InputPlumber's fixed DBus vocabulary
+/// names back to the OSK's internal event name (Jan 1, 2027).
+///
+/// InputPlumber 0.86.1's DBus target device can only emit the
+/// names in its built-in vocabulary — the set its
+/// TargetCapabilities property advertises (ui_accept, ui_back,
+/// ui_context, ui_option, ui_l1, ui_l2, ui_r1, ui_r2, ui_l3,
+/// ui_action, ui_guide, ui_quick, ui_osk, the stick's
+/// ui_up/down/left/right, ...). A profile target named
+/// anything else (the ui_osk_* names this daemon uses
+/// internally) loads without error but is never emitted: no
+/// signal, no log, the button is simply dead on the physical
+/// path. That is why the whole niello-osk badge row (LT, RT,
+/// A, B, Y, Menu, LB, RB) did nothing on real hardware while
+/// the stick (built-in names) and X (ui_action) worked, and
+/// why every injection-hook proof passed — the hook feeds the
+/// daemon's dispatch directly and never crosses InputPlumber.
+/// The OSK profile therefore emits the vocabulary names for
+/// the badge buttons, and they are translated back here, but
+/// only while the OSK is shown: with the OSK down those names
+/// keep their fall-through routing for other profiles, and
+/// the only profile that emits them is niello-osk, which the
+/// reconciler applies exactly while the OSK is up. Pure, so
+/// the mapping is unit-testable without a bus.
+fn osk_vocab_event(event: &str) -> Option<&'static str> {
+    Some(match event {
+        "ui_l2" => "ui_osk_shift",
+        "ui_r2" => "ui_osk_confirm",
+        "ui_accept" => "ui_osk_enter",
+        "ui_back" => "ui_osk_dismiss",
+        "ui_context" => "ui_osk_space",
+        "ui_option" => "ui_osk_layer",
+        "ui_l1" => "ui_osk_caret_left",
+        "ui_r1" => "ui_osk_caret_right",
+        _ => return None,
+    })
+}
+
 /// Route one pad event into the OSK machinery: ui_action (X),
-/// every ui_osk_* event, and the four built-in directional
+/// every ui_osk_* event, the four built-in directional
 /// names (ui_up / ui_down / ui_left / ui_right) that carry the
-/// left stick's steps — the only axis events InputPlumber can
-/// deliver (see handle_osk_event). Returns true when the event
-/// was consumed. Used by the InputPlumber watcher and by the
-/// daemon's OskEvent D-Bus method, which exists so the step-mode
-/// path can be exercised and verified without a physical pad.
+/// left stick's steps, and — while the OSK is shown — the
+/// InputPlumber vocabulary names the OSK profile's badge
+/// buttons emit (see osk_vocab_event). Returns true when the
+/// event was consumed. Used by the InputPlumber watcher and
+/// by the daemon's OskEvent D-Bus method, which exists so the
+/// step-mode path can be exercised and verified without a
+/// physical pad.
 fn handle_pad_osk_event(
     shared: &Arc<Mutex<Shared>>,
     signal: &Arc<ReconSignal>,
     event: &str,
     value: f64,
 ) -> bool {
+    let event = if osk_shown() {
+        osk_vocab_event(event).unwrap_or(event)
+    } else {
+        event
+    };
     if event == "ui_action" {
         handle_x_action(shared, value);
         true
@@ -5657,6 +5702,36 @@ mod tests {
         // nothing.
         assert_eq!(ui_layer_route(0.0, 0, false), UiLayerRoute::Nothing);
         assert_eq!(ui_layer_route(0.0, 3, false), UiLayerRoute::Nothing);
+    }
+
+    #[test]
+    fn osk_vocab_names_translate_to_osk_events() {
+        // The Jan 1, 2027 badge-row defect: the niello-osk
+        // profile targeted custom ui_osk_* names, which
+        // InputPlumber's DBus target cannot emit (its
+        // vocabulary is fixed), so every badge button was dead
+        // on the physical path. The profile now emits the
+        // vocabulary names; this is the translation back. If a
+        // badge is ever re-pointed at a name outside this map,
+        // the physical button dies again — keep the two in
+        // step (the fixture test in binds.rs pins the profile
+        // side).
+        assert_eq!(osk_vocab_event("ui_l2"), Some("ui_osk_shift"));
+        assert_eq!(osk_vocab_event("ui_r2"), Some("ui_osk_confirm"));
+        assert_eq!(osk_vocab_event("ui_accept"), Some("ui_osk_enter"));
+        assert_eq!(osk_vocab_event("ui_back"), Some("ui_osk_dismiss"));
+        assert_eq!(osk_vocab_event("ui_context"), Some("ui_osk_space"));
+        assert_eq!(osk_vocab_event("ui_option"), Some("ui_osk_layer"));
+        assert_eq!(osk_vocab_event("ui_l1"), Some("ui_osk_caret_left"));
+        assert_eq!(osk_vocab_event("ui_r1"), Some("ui_osk_caret_right"));
+        // Names the OSK does not claim pass through untouched:
+        // the stick's built-ins, X, and the shell's events are
+        // not vocabulary translations.
+        assert_eq!(osk_vocab_event("ui_up"), None);
+        assert_eq!(osk_vocab_event("ui_action"), None);
+        assert_eq!(osk_vocab_event("ui_l3"), None);
+        assert_eq!(osk_vocab_event("ui_guide"), None);
+        assert_eq!(osk_vocab_event("ui_osk_shift"), None);
     }
 
     #[test]

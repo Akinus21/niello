@@ -71,24 +71,28 @@ mapping:
   # B = dismiss, X = Backspace (tap; hold repeats, handled
   # by Tongs), Y = Space.
   #
-  # The West/North targets below are exchanged ON PURPOSE
-  # (Gabriel's pad, Jan 1, 2027 — do not "fix" them back).
-  # InputPlumber names the face-button sources positionally
-  # from the evdev code, and the kernel's code names cross
-  # the X/Y pair: BTN_X is the NORTH code (0x133) and BTN_Y
-  # is the WEST code (0x134), while the Ally's pad (xpad,
-  # "Microsoft X-Box 360 pad") emits the code named for the
-  # PRINTED label. So the button printed X (west position)
-  # arrives as source North, and the button printed Y
-  # (north position) arrives as source West. InputPlumber
-  # ships a swap_west_north capability map for exactly
-  # this, but the Ally composite map (aly1) does not apply
-  # it. Source West therefore carries ui_context (Space)
-  # and source North carries ui_action (Backspace), so the
-  # printed X does Backspace and the printed Y does Space.
-  # A/B are NOT crossed — BTN_A is the SOUTH code and
-  # BTN_B is the EAST code, so label and position agree —
-  # and keep ui_accept / ui_back.
+  # West/North are authored by position, which on the Ally
+  # is also the printed label (remediation item 8, Jan 1,
+  # 2027). The background: InputPlumber names the
+  # face-button sources positionally from the evdev code,
+  # and the kernel's code names cross the X/Y pair — BTN_X
+  # is the NORTH code (0x133) and BTN_Y is the WEST code
+  # (0x134) — while the Ally's pad (xpad, "Microsoft X-Box
+  # 360 pad") emits the code named for the PRINTED label,
+  # so unmapped, the printed X arrived as source North and
+  # the printed Y as source West. The Ally capability map
+  # (aly1) now carries the swap_west_north entries
+  # (BTN_NORTH -> West, BTN_WEST -> North), which uncrosses
+  # the pair at the source: source West IS the printed X
+  # and source North IS the printed Y. An earlier revision
+  # of this profile compensated per-profile (West carried
+  # Space, North carried Backspace); with the map fixed
+  # that would double-correct, so it is reverted — source
+  # West carries ui_action (Backspace, the printed X's
+  # meaning) and source North carries ui_context (Space,
+  # the printed Y's). A/B were never crossed — BTN_A is the
+  # SOUTH code and BTN_B is the EAST code — and keep
+  # ui_accept / ui_back.
   - name: A Button
     source_event:
       gamepad:
@@ -101,23 +105,20 @@ mapping:
         button: East
     target_events:
       - dbus: ui_back
-  # Source West is where the printed Y button lands on the
-  # Ally (crossed codes, see the section note above); this
-  # entry carries Y's target, Space.
+  # The printed X (west position): Backspace.
   - name: X Button
     source_event:
       gamepad:
         button: West
     target_events:
-      - dbus: ui_context
-  # Source North is where the printed X button lands; this
-  # entry carries X's target, Backspace.
+      - dbus: ui_action
+  # The printed Y (north position): Space.
   - name: Y Button
     source_event:
       gamepad:
         button: North
     target_events:
-      - dbus: ui_action
+      - dbus: ui_context
 
   # D-pad is the text caret while typing: plain arrow keys
   # to the focused app, the same keys the shell profile's

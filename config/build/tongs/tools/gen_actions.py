@@ -446,7 +446,11 @@ PICKER_HEAD = [
     ("dbus:ui_quick", "Quick settings", "Shell"),
     ("dbus:ui_osk", "Keyboard", "Shell"),
     ("dbus:ui_action", "Backspace / hold: keyboard", "Shell"),
-    ("dbus:ui_lock", "Lock", "Shell"),
+    # ui_lock is not in InputPlumber's 25-name DBus
+    # vocabulary and can never fire from the pad (audit,
+    # Jan 1, 2027); Lock rides ui_r3, which the daemon's
+    # fallthrough maps to the lock action in every context.
+    ("dbus:ui_r3", "Lock", "Shell"),
     ("dbus:ui_screenshot", "Screenshot", "Shell"),
     ("mouse:button:Left", "Left click", "Mouse"),
     ("mouse:button:Right", "Right click", "Mouse"),
@@ -475,11 +479,11 @@ PICKER_KEYS += _keys(
     [
         ("KeyEnter", "Enter"), ("KeyEsc", "Esc"), ("KeyTab", "Tab"),
         ("KeyBackspace", "Backspace"), ("KeySpace", "Space"),
-        ("KeyCapsLock", "Caps lock"), ("KeyUp", "Up"),
+        ("KeyCapslock", "Caps lock"), ("KeyUp", "Up"),
         ("KeyDown", "Down"), ("KeyLeft", "Left"), ("KeyRight", "Right"),
         ("KeyHome", "Home"), ("KeyEnd", "End"), ("KeyPageUp", "PgUp"),
         ("KeyPageDown", "PgDn"), ("KeyInsert", "Insert"),
-        ("KeyDelete", "Delete"), ("KeyNumLock", "Num lock"),
+        ("KeyDelete", "Delete"), ("KeyNumlock", "Num lock"),
         ("KeyScrollLock", "Scroll lock"), ("KeyPause", "Pause"),
         ("KeySysrq", "SysRq"),
     ],

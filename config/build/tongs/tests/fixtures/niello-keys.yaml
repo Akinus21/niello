@@ -1,0 +1,196 @@
+version: 1
+kind: DeviceProfile
+name: niello-keys
+description: Niello Handheld profile niello-keys
+target_devices:
+- keyboard
+- mouse
+mapping:
+- name: Guide
+  source_event:
+    gamepad:
+      button: Guide
+  target_events:
+  - dbus: ui_guide
+- name: Quick Access
+  source_event:
+    gamepad:
+      button: QuickAccess
+  target_events:
+  - dbus: ui_quick
+- name: Select
+  source_event:
+    gamepad:
+      button: Select
+  target_events:
+  - dbus: ui_osk
+- name: Menu
+  source_event:
+    gamepad:
+      button: Start
+  target_events:
+  # ui_touch is the keys scheme's layer-advance name since
+  # the vocabulary remediation (Jan 1, 2027): ui_layer_next
+  # is not in InputPlumber's DBus vocabulary and never
+  # fired. The daemon translates ui_touch to ui_layer_next
+  # in keys contexts (tongs vocab.rs).
+  - dbus: ui_touch
+- name: A Button
+  source_event:
+    gamepad:
+      button: South
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyF
+- name: B Button
+  source_event:
+    gamepad:
+      button: East
+  target_events:
+  - keyboard: KeySlash
+- name: X Button
+  source_event:
+    gamepad:
+      button: West
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyR
+- name: Y Button
+  source_event:
+    gamepad:
+      button: North
+  target_events:
+  - keyboard: KeyLeftShift
+  - keyboard: KeySemicolon
+- name: D-Left
+  source_event:
+    gamepad:
+      button: DPadLeft
+  target_events:
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyLeft
+- name: D-Right
+  source_event:
+    gamepad:
+      button: DPadRight
+  target_events:
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyRight
+- name: D-Up
+  source_event:
+    gamepad:
+      button: DPadUp
+  target_events:
+  - keyboard: KeyPageUp
+- name: D-Down
+  source_event:
+    gamepad:
+      button: DPadDown
+  target_events:
+  - keyboard: KeyPageDown
+- name: LB
+  source_event:
+    gamepad:
+      button: LeftBumper
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyD
+- name: RB
+  source_event:
+    gamepad:
+      button: RightBumper
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyN
+- name: Left Trigger
+  source_event:
+    gamepad:
+      trigger:
+        name: LeftTrigger
+        deadzone: 0.2
+  target_events:
+  # Daemon-mediated since the vocabulary remediation
+  # (audit item 9, Jan 1, 2027): keyboard targets sourced
+  # from the analog triggers emit nothing on the physical
+  # path (Gabriel's witnessed presses: RT and LT both dead
+  # in Iron). The trigger emits ui_l2 and the daemon sends
+  # Ctrl+Backslash itself (tongs vocab.rs, KeysBase).
+  - dbus: ui_l2
+- name: Right Trigger
+  source_event:
+    gamepad:
+      trigger:
+        name: RightTrigger
+        deadzone: 0.2
+  target_events:
+  # Same mediation as LT: ui_r2, daemon sends Ctrl+I
+  # (Iron's insert-mode chord).
+  - dbus: ui_r2
+- name: R3
+  source_event:
+    gamepad:
+      button: RightStick
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyComma
+- name: L3
+  source_event:
+    gamepad:
+      button: LeftStick
+  target_events:
+  # ui_select is the keys scheme's L3 name since the
+  # vocabulary remediation (Jan 1, 2027): ui_layer is not
+  # in InputPlumber's DBus vocabulary and never fired, so
+  # the L3 tap-close / hold-to-layer split never ran on the
+  # physical path. The daemon translates ui_select to
+  # ui_layer in keys contexts (tongs vocab.rs).
+  - dbus: ui_select
+- name: Stick Up
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: up
+        deadzone: 0.3
+  target_events:
+  - keyboard: KeyHome
+- name: Stick Down
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: down
+        deadzone: 0.3
+  target_events:
+  - keyboard: KeyEnd
+- name: Stick Left
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: left
+        deadzone: 0.3
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyLeftShift
+  - keyboard: KeyTab
+- name: Stick Right
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: right
+        deadzone: 0.3
+  target_events:
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyTab
+- name: Joystick Mouse
+  source_event:
+    gamepad:
+      axis:
+        name: RightStick
+  target_events:
+  - mouse:
+      motion:
+        speed_pps: 800
+

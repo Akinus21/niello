@@ -254,9 +254,17 @@ pub enum Target {
     /// a niri action or a Noctalia msg command from
     /// crate::actions. The spec string is the catalogue key
     /// ("niri:FocusColumnLeft", "noctalia:volume-up", ...).
-    /// In the profile it rides as a DBus target carrying the
-    /// catalogue's event name; the daemon resolves the event
-    /// back to the entry and executes it on a press.
+    /// In the profile it rides as the action's reserved
+    /// chord in plain keyboard targets (the chord transport,
+    /// crate::chords; vocabulary audit item 6, Jan 1, 2027):
+    /// it originally rode as a DBus target carrying the
+    /// catalogue's event name, but InputPlumber's DBus device
+    /// can only emit its 25-name vocabulary, so every such
+    /// binding was silently dead on the physical pad.
+    /// Reading a profile resolves an exact chord back to the
+    /// action (binding_of), and a legacy DBus catalogue name
+    /// still resolves on read (from_yaml) so old profiles
+    /// display — and rewrite as chords on their next edit.
     Action(String),
 }
 
@@ -266,8 +274,47 @@ impl Target {
             .split_once(':')
             .ok_or_else(|| anyhow::anyhow!("bad target spec: {token}"))?;
         match kind {
-            "keyboard" if !rest.is_empty() => Ok(Target::Keyboard(rest.to_string())),
-            "dbus" if !rest.is_empty() => Ok(Target::Dbus(rest.to_string())),
+            "keyboard" if !rest.is_empty() => {
+                // InputPlumber's keyboard target can only emit
+                // names from its Keyboard capability list; a
+                // misspelling (KeyBackSpace, KeyCapsLock) or a
+                // name the device does not have (KeyMenu)
+                // loads with an error and never fires. Refuse
+                // it here instead (audit item 7, Jan 1, 2027).
+                if crate::vocab::is_keyboard_capability(rest) {
+                    Ok(Target::Keyboard(rest.to_string()))
+                } else {
+                    anyhow::bail!(
+                        "not an InputPlumber keyboard capability: {rest} \
+                         (it would never fire; check the spelling against \
+                         the device's keyboard capability list)"
+                    )
+                }
+            }
+            "dbus" if !rest.is_empty() => {
+                // InputPlumber's DBus target can only emit its
+                // 25-name vocabulary; anything else loads
+                // silently and never fires (audit, Jan 1,
+                // 2027). A catalogue event name gets the
+                // actionable error: bind the action itself,
+                // which rides the chord transport.
+                if let Some(e) = crate::actions::by_event(rest) {
+                    anyhow::bail!(
+                        "{rest} is a catalogue action, not a DBus target \
+                         InputPlumber can emit; bind it as {} instead \
+                         (it rides the chord transport)",
+                        e.spec
+                    )
+                }
+                if crate::vocab::is_vocabulary(rest) {
+                    Ok(Target::Dbus(rest.to_string()))
+                } else {
+                    anyhow::bail!(
+                        "not in InputPlumber's DBus vocabulary: {rest} \
+                         (it would load silently and never fire)"
+                    )
+                }
+            }
             "niri" | "noctalia" if !rest.is_empty() => {
                 // Catalogue specs are exact keys, not a free
                 // grammar: an unknown action name is an error
@@ -360,7 +407,26 @@ impl Target {
                 "ui_osk_caret_left" => "Keyboard: caret left".to_string(),
                 "ui_osk_caret_right" => "Keyboard: caret right".to_string(),
                 "ui_lock" => "Lock".to_string(),
+                // R3 carries Lock since the vocabulary
+                // remediation (Jan 1, 2027): ui_lock is not in
+                // InputPlumber's vocabulary and could never
+                // fire from the pad; the daemon's fallthrough
+                // maps ui_r3 to the lock action in every
+                // context (audit item 4).
+                "ui_r3" => "Lock".to_string(),
                 "ui_screenshot" => "Screenshot".to_string(),
+                // The free names the remediation's gated
+                // translations ride (audit items 1–2). Their
+                // meaning depends on the applied profile: in
+                // shell-derived profiles the daemon translates
+                // them to the catalogue actions named here;
+                // in the keys scheme ui_select/ui_touch are
+                // the layer controls (see ui_layer below).
+                "ui_select" => "Workspace up (shell) / keys layer".to_string(),
+                "ui_touch" => "Workspace down (shell) / next layer".to_string(),
+                "ui_quick2" => "Column left (shell)".to_string(),
+                "ui_option" => "Settings (shell) / menu".to_string(),
+                "ui_accept" => "Accept (shell: column right)".to_string(),
                 // L3 in the shell profile: Tongs splits the press
                 // into a CloseWindow tap and a hold that enters
                 // the keys layers (spec 8.8, Dec 28, 2026).
@@ -389,14 +455,13 @@ impl Target {
             Target::Dbus(e) => {
                 return Value::Mapping(single("dbus", Value::String(e.clone())));
             }
-            Target::Action(s) => {
-                // A catalogue action rides in the profile as a
-                // DBus target with the catalogue's event name;
-                // the daemon's event watcher resolves it back.
-                let event = crate::actions::by_spec(s)
-                    .map(|e| e.event.to_string())
-                    .unwrap_or_else(|| s.clone());
-                return Value::Mapping(single("dbus", Value::String(event)));
+            Target::Action(_) => {
+                // An action is several YAML values (its chord's
+                // keyboard targets), never one. The only caller
+                // that writes bindings, set_binding, goes
+                // through to_yaml_values; reaching this arm is
+                // a programming error, not user input.
+                unreachable!("catalogue actions render via to_yaml_values (chord transport)")
             }
             Target::MouseButton(b) => {
                 inner.insert(Value::String("button".into()), Value::String(b.clone()));
@@ -425,6 +490,25 @@ impl Target {
             _ => unreachable!(),
         };
         Value::Mapping(single(key, v))
+    }
+
+    /// This target as the YAML values it occupies in a
+    /// profile's target_events list. Every target is one
+    /// value except a catalogue action, which is its chord:
+    /// one keyboard value per chord key (crate::chords).
+    pub fn to_yaml_values(&self) -> Vec<Value> {
+        match self {
+            Target::Action(s) => {
+                let chord = crate::actions::by_spec(s)
+                    .and_then(|e| crate::chords::chord_for_spec(e.spec))
+                    .expect("every catalogue action has a transport chord");
+                crate::chords::chord_target_names(chord)
+                    .into_iter()
+                    .map(|name| Value::Mapping(single("keyboard", Value::String(name.to_string()))))
+                    .collect()
+            }
+            other => vec![other.to_yaml()],
+        }
     }
 
     pub fn from_yaml(v: &Value) -> Option<Target> {
@@ -650,11 +734,29 @@ pub fn binding_of(doc: &Value, c: &Control) -> Vec<Target> {
             continue;
         };
         if source_matches(src, c) {
-            return em
+            let targets: Vec<Target> = em
                 .get(Value::String("target_events".into()))
                 .and_then(|t| t.as_sequence())
                 .map(|ts| ts.iter().filter_map(Target::from_yaml).collect())
                 .unwrap_or_default();
+            // Chord transport read-back: a binding whose
+            // targets are exactly one assigned chord (and
+            // nothing else) IS the catalogue action the chord
+            // carries, so editors show the action, not a pile
+            // of modifier keys (crate::chords).
+            if targets.len() > 1 && targets.iter().all(|t| matches!(t, Target::Keyboard(_))) {
+                let names: Vec<&str> = targets
+                    .iter()
+                    .map(|t| match t {
+                        Target::Keyboard(n) => n.as_str(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                if let Some(spec) = crate::chords::spec_for_keys(&names) {
+                    return vec![Target::Action(spec.to_string())];
+                }
+            }
+            return targets;
         }
     }
     Vec::new()
@@ -679,7 +781,7 @@ pub fn set_binding(doc: &mut Value, c: &Control, targets: Option<Vec<Target>>) -
                 let entry = seq[i].as_mapping_mut().unwrap();
                 entry.insert(
                     Value::String("target_events".into()),
-                    Value::Sequence(ts.iter().map(|t| t.to_yaml()).collect()),
+                    Value::Sequence(ts.iter().flat_map(|t| t.to_yaml_values()).collect()),
                 );
             }
             (Some(i), None) => {
@@ -694,7 +796,7 @@ pub fn set_binding(doc: &mut Value, c: &Control, targets: Option<Vec<Target>>) -
                 entry.insert(Value::String("source_event".into()), source_yaml(c));
                 entry.insert(
                     Value::String("target_events".into()),
-                    Value::Sequence(ts.iter().map(|t| t.to_yaml()).collect()),
+                    Value::Sequence(ts.iter().flat_map(|t| t.to_yaml_values()).collect()),
                 );
                 seq.push(Value::Mapping(entry));
             }
@@ -847,10 +949,71 @@ fn prune_backups(dir: &Path, name: &str) {
 
 // ── Capture ──────────────────────────────────────────────────────
 
-/// The capture profile: every control mapped to a unique DBus
-/// capability so a press identifies itself and nothing else
-/// happens. Target devices mirror the effective shell profile so
-/// the composite device topology does not change mid-capture.
+/// Press-to-capture's event assignment (vocabulary audit
+/// item 3, Jan 1, 2027): control id → the InputPlumber
+/// vocabulary name its press arrives under while the capture
+/// profile is applied. Capture originally targeted custom
+/// `cap_<id>` DBus names, which are outside InputPlumber's
+/// 25-name vocabulary — they loaded silently, were never
+/// emitted, and every capture timed out at 12 s. The
+/// assignment spends the whole vocabulary pool across the
+/// controls; CaptureState::on_event translates the names
+/// back, and because capture is consulted before every other
+/// dispatch branch, names that mean something elsewhere
+/// (ui_action, ui_l3, the directionals) are safe here.
+///
+/// The right stick (a whole-axis pointer control) has no
+/// entry: an axis deflection cannot identify a press, and
+/// the audit directs dropping it from capture rather than
+/// re-sourcing it. Billet's capture covers the other 22
+/// controls.
+pub const CAPTURE_EVENTS: &[(&str, &str)] = &[
+    ("guide", "ui_guide"),
+    ("quick_access", "ui_quick"),
+    ("select", "ui_select"),
+    ("start", "ui_touch"),
+    ("south", "ui_accept"),
+    ("east", "ui_back"),
+    ("west", "ui_action"),
+    ("north", "ui_context"),
+    ("dpad_up", "ui_volume_up"),
+    ("dpad_down", "ui_volume_down"),
+    ("dpad_left", "ui_quick2"),
+    ("dpad_right", "ui_screenshot"),
+    ("left_bumper", "ui_l1"),
+    ("right_bumper", "ui_r1"),
+    ("left_trigger", "ui_l2"),
+    ("right_trigger", "ui_r2"),
+    ("left_stick_click", "ui_l3"),
+    ("right_stick_click", "ui_r3"),
+    ("left_stick_up", "ui_up"),
+    ("left_stick_down", "ui_down"),
+    ("left_stick_left", "ui_left"),
+    ("left_stick_right", "ui_right"),
+];
+
+/// The vocabulary name a control's press arrives under
+/// during capture, if the control is capturable.
+pub fn capture_event(control_id: &str) -> Option<&'static str> {
+    CAPTURE_EVENTS
+        .iter()
+        .find(|(id, _)| *id == control_id)
+        .map(|(_, event)| *event)
+}
+
+/// The control a capture-profile event identifies.
+pub fn capture_control(event: &str) -> Option<&'static str> {
+    CAPTURE_EVENTS
+        .iter()
+        .find(|(_, ev)| *ev == event)
+        .map(|(id, _)| *id)
+}
+
+/// The capture profile: every capturable control mapped to
+/// its vocabulary name so a press identifies itself and
+/// nothing else happens. Target devices mirror the effective
+/// shell profile so the composite device topology does not
+/// change mid-capture.
 pub fn capture_profile_doc(target_devices: &[String]) -> Value {
     let mut root = Mapping::new();
     root.insert(Value::String("version".into()), Value::Number(1.into()));
@@ -877,6 +1040,11 @@ pub fn capture_profile_doc(target_devices: &[String]) -> Value {
     );
     let mut seq = Vec::new();
     for c in CONTROLS {
+        // Controls without a capture name (the whole-axis
+        // right stick) are not mapped: see CAPTURE_EVENTS.
+        let Some(event) = capture_event(c.id) else {
+            continue;
+        };
         let mut entry = Mapping::new();
         entry.insert(
             Value::String("name".into()),
@@ -887,7 +1055,7 @@ pub fn capture_profile_doc(target_devices: &[String]) -> Value {
             Value::String("target_events".into()),
             Value::Sequence(vec![Value::Mapping(single(
                 "dbus",
-                Value::String(format!("cap_{}", c.id)),
+                Value::String(event.to_string()),
             ))]),
         );
         seq.push(Value::Mapping(entry));
@@ -942,17 +1110,16 @@ impl CaptureState {
     }
 
     /// Feed one DBus target event. Returns true when this event
-    /// completed the capture.
+    /// completed the capture. The event is a vocabulary name
+    /// from the capture profile; CAPTURE_EVENTS translates it
+    /// back to the control that was pressed.
     pub fn on_event(&mut self, event: &str, value: f64) -> bool {
         if !self.active || value < 0.5 {
             return false;
         }
-        let Some(id) = event.strip_prefix("cap_") else {
+        let Some(id) = capture_control(event) else {
             return false;
         };
-        if control(id).is_none() {
-            return false;
-        }
         self.result = Some(id.to_string());
         self.active = false;
         self.deadline = None;
@@ -1044,14 +1211,17 @@ mod tests {
         // Guide, Quick Access, View and L3 were already
         // vocabulary names and are unchanged.
         //
-        // North/West are exchanged on purpose (Jan 1, 2027):
-        // on the Ally the evdev code names cross the X/Y pair
-        // (BTN_X is the NORTH code, BTN_Y the WEST code) and
-        // the pad emits label codes, so the printed X lands
-        // on source North and the printed Y on source West.
-        // Source North therefore carries ui_action (the
-        // printed X's Backspace) and source West carries
-        // ui_context (the printed Y's Space). See the shipped
+        // North/West follow the printed labels (Jan 1, 2027,
+        // remediation item 8): the Ally's capability map now
+        // carries the swap_west_north entries, so InputPlumber
+        // reports the west-position button (printed X) as
+        // source West and the north-position button (printed
+        // Y) as source North. Source West therefore carries
+        // ui_action (the printed X's Backspace) and source
+        // North carries ui_context (the printed Y's Space).
+        // An earlier per-profile swap compensated for the
+        // unswapped map; with the map fixed it would
+        // double-correct, so it is gone. See the shipped
         // profile's header note; do not swap them back.
         let doc: Value = serde_yaml::from_str(SHIPPED_OSK).unwrap();
         let spec = |id: &str| binding_spec(&binding_of(&doc, control(id).unwrap()));
@@ -1059,11 +1229,11 @@ mod tests {
         assert_eq!(spec("right_trigger"), "dbus:ui_r2");
         assert_eq!(spec("south"), "dbus:ui_accept");
         assert_eq!(spec("east"), "dbus:ui_back");
-        assert_eq!(spec("north"), "dbus:ui_action");
+        assert_eq!(spec("north"), "dbus:ui_context");
         assert_eq!(spec("start"), "dbus:ui_option");
         assert_eq!(spec("left_bumper"), "dbus:ui_l1");
         assert_eq!(spec("right_bumper"), "dbus:ui_r1");
-        assert_eq!(spec("west"), "dbus:ui_context");
+        assert_eq!(spec("west"), "dbus:ui_action");
         // No mapping in the profile may target a ui_osk_* name:
         // that is the undeliverable class itself.
         for c in CONTROLS {
@@ -1204,25 +1374,78 @@ mod tests {
     }
 
     #[test]
-    fn action_targets_ride_as_dbus_events_in_yaml() {
+    fn action_targets_ride_as_chord_keyboards_in_yaml() {
+        // Vocabulary audit item 6 (Jan 1, 2027): an action
+        // used to ride as a dbus target carrying the catalogue
+        // event name — a class InputPlumber cannot emit at
+        // all, so every such binding was dead. It now rides
+        // as its reserved chord in keyboard targets, and
+        // reading the profile back resolves the chord to the
+        // action.
         let mut doc = shipped_doc();
         let l3 = control("left_stick_click").unwrap();
         set_binding(&mut doc, l3, parse_binding("niri:ToggleOverview").unwrap()).unwrap();
-        // The profile entry is a plain dbus target carrying the
-        // catalogue event name...
+        let chord = crate::chords::chord_for_spec("niri:ToggleOverview").unwrap();
+        let names = crate::chords::chord_target_names(chord);
         let text = serde_yaml::to_string(&doc).unwrap();
-        assert!(text.contains("dbus"), "yaml: {text}");
-        assert!(text.contains("niri_toggle_overview"), "yaml: {text}");
+        for name in &names {
+            assert!(text.contains(name), "yaml missing {name}: {text}");
+        }
+        assert!(
+            !text.contains("niri_toggle_overview"),
+            "the dead dbus form must not be written: {text}"
+        );
         // ...and reading it back resolves to the action spec.
         assert_eq!(binding_spec(&binding_of(&doc, l3)), "niri:ToggleOverview");
         assert_eq!(
             binding_label(&binding_of(&doc, l3)),
             "Niri: Toggle Overview"
         );
-        // A pre-catalogue dbus target still reads back as itself.
+        // A vocabulary dbus target still reads back as itself.
         assert_eq!(
             binding_spec(&binding_of(&doc, control("guide").unwrap())),
             "dbus:ui_guide"
+        );
+        // A legacy profile carrying the old dbus form still
+        // READS as the action (from_yaml resolves catalogue
+        // event names), so old user profiles display sanely
+        // and rewrite as chords on their next edit.
+        let legacy_yaml =
+            Value::Mapping(single("dbus", Value::String("niri_toggle_overview".into())));
+        assert_eq!(
+            Target::from_yaml(&legacy_yaml),
+            Some(Target::Action("niri:ToggleOverview".into()))
+        );
+    }
+
+    #[test]
+    fn parse_refuses_targets_that_can_never_fire() {
+        // Audit item 7 (Jan 1, 2027): the write path refuses
+        // the dead classes instead of persisting them.
+        // Catalogue actions as dbus targets...
+        assert!(Target::parse("dbus:niri_focus_column_left").is_err());
+        assert!(Target::parse("dbus:msg_settings_open").is_err());
+        // ...out-of-vocabulary dbus names...
+        assert!(Target::parse("dbus:ui_layer").is_err());
+        assert!(Target::parse("dbus:ui_layer_next").is_err());
+        assert!(Target::parse("dbus:ui_lock").is_err());
+        assert!(Target::parse("dbus:cap_south").is_err());
+        // ...and keyboard names the device cannot emit.
+        assert!(Target::parse("keyboard:KeyBackSpace").is_err());
+        assert!(Target::parse("keyboard:KeyMenu").is_err());
+        assert!(Target::parse("keyboard:KeyCapsLock").is_err());
+        // The live forms parse fine.
+        assert_eq!(
+            Target::parse("dbus:ui_r3").unwrap(),
+            Target::Dbus("ui_r3".into())
+        );
+        assert_eq!(
+            Target::parse("keyboard:KeyBackspace").unwrap(),
+            Target::Keyboard("KeyBackspace".into())
+        );
+        assert_eq!(
+            Target::parse("keyboard:KeyCapslock").unwrap(),
+            Target::Keyboard("KeyCapslock".into())
         );
     }
 
@@ -1255,12 +1478,32 @@ mod tests {
     }
 
     #[test]
-    fn capture_profile_maps_every_control_to_dbus() {
+    fn capture_profile_maps_controls_to_vocabulary_names() {
+        // Audit item 3: capture targets are vocabulary names
+        // now — the old cap_<id> names were outside the
+        // vocabulary and never emitted, so capture always
+        // timed out. Every capturable control maps to its
+        // assigned name; the whole-axis right stick is not
+        // capturable and has no mapping.
         let doc = capture_profile_doc(&["keyboard".to_string(), "mouse".to_string()]);
+        let mut seen = std::collections::HashSet::new();
         for c in CONTROLS {
             let b = binding_of(&doc, c);
-            assert_eq!(b.len(), 1, "control {}", c.id);
-            assert_eq!(b[0], Target::Dbus(format!("cap_{}", c.id)));
+            match capture_event(c.id) {
+                Some(event) => {
+                    assert!(crate::vocab::is_vocabulary(event), "{event} not vocabulary");
+                    assert!(seen.insert(event), "capture name {event} reused");
+                    assert_eq!(b.len(), 1, "control {}", c.id);
+                    assert_eq!(b[0], Target::Dbus(event.to_string()));
+                }
+                None => {
+                    assert_eq!(c.id, "right_stick", "only the axis control is exempt");
+                    assert!(
+                        b.is_empty(),
+                        "right stick must not be in the capture profile"
+                    );
+                }
+            }
         }
     }
 
@@ -1272,9 +1515,12 @@ mod tests {
         assert!(cap.start(t0));
         assert!(!cap.start(t0)); // already running
         assert_eq!(cap.status(), "pending");
-        assert!(!cap.on_event("ui_guide", 1.0)); // not a capture event
-        assert!(!cap.on_event("cap_south", 0.0)); // release ignored
-        assert!(cap.on_event("cap_south", 1.0));
+        // A vocabulary name no control captures under, and
+        // the legacy cap_ form, both pass through.
+        assert!(!cap.on_event("ui_osk", 1.0));
+        assert!(!cap.on_event("cap_south", 1.0));
+        assert!(!cap.on_event("ui_accept", 0.0)); // release ignored
+        assert!(cap.on_event("ui_accept", 1.0)); // south's capture name
         assert_eq!(cap.status(), "south");
         // Timeout path.
         assert!(cap.start(t0));
@@ -1284,5 +1530,134 @@ mod tests {
         assert!(cap.start(t0));
         cap.cancel();
         assert_eq!(cap.status(), "idle");
+    }
+
+    #[test]
+    fn every_shipped_profile_is_vocabulary_clean() {
+        // Audit item 7 tripwire (Jan 1, 2027): EVERY dbus:
+        // target in EVERY shipped profile must be a name
+        // InputPlumber can actually emit, and every
+        // keyboard: target a real capability — the two
+        // silent-death classes (out-of-vocabulary dbus names;
+        // KeyBackSpace / KeyMenu keyboard strings). The
+        // fixtures are byte-identical copies of the shipped
+        // profiles; the second half of the test enforces the
+        // identity when the repo layout is present.
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut files: Vec<_> = std::fs::read_dir(&fixtures)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
+            .collect();
+        files.sort();
+        assert!(
+            files.len() >= 8,
+            "expected all shipped profiles as fixtures"
+        );
+        for path in &files {
+            let text = std::fs::read_to_string(path).unwrap();
+            let doc: Value = serde_yaml::from_str(&text).unwrap();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            assert_profile_clean(&doc, &name);
+        }
+        // Fixture ↔ shipped identity, when the repo tree is
+        // reachable (it is not inside the image build's
+        // staged copy, where this half skips).
+        let shipped = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../handheld/inputplumber/profiles");
+        if shipped.is_dir() {
+            for path in &files {
+                let twin = shipped.join(path.file_name().unwrap());
+                assert!(
+                    twin.exists(),
+                    "fixture {} has no shipped twin",
+                    path.display()
+                );
+                assert_eq!(
+                    std::fs::read_to_string(path).unwrap(),
+                    std::fs::read_to_string(&twin).unwrap(),
+                    "fixture {} drifted from its shipped profile",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    fn assert_profile_clean(doc: &Value, name: &str) {
+        let seq = doc
+            .as_mapping()
+            .and_then(|m| m.get(Value::String("mapping".into())))
+            .and_then(|v| v.as_sequence())
+            .unwrap_or_else(|| panic!("{name}: no mapping sequence"));
+        for entry in seq {
+            let targets = entry
+                .as_mapping()
+                .and_then(|em| em.get(Value::String("target_events".into())))
+                .and_then(|t| t.as_sequence())
+                .unwrap_or_else(|| panic!("{name}: mapping without target_events"));
+            for t in targets {
+                let m = t.as_mapping().expect("target is a mapping");
+                let (kind, val) = m.iter().next().unwrap();
+                let kind = kind.as_str().unwrap();
+                match kind {
+                    "dbus" => {
+                        let n = val.as_str().unwrap();
+                        assert!(
+                            crate::vocab::is_vocabulary(n),
+                            "{name}: dbus target {n} is outside InputPlumber's vocabulary"
+                        );
+                    }
+                    "keyboard" => {
+                        let n = val.as_str().unwrap();
+                        assert!(
+                            crate::vocab::is_keyboard_capability(n),
+                            "{name}: keyboard target {n} is not a device capability"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_catalogue_action_is_deliverable() {
+        // Audit item 7, second half: every catalogue action
+        // must be bindable and deliverable — it parses as an
+        // action target, owns a transport chord, and its
+        // picker entry (when it has one) is a live form.
+        for e in crate::actions::ACTIONS {
+            let parsed = Target::parse(e.spec).unwrap();
+            assert_eq!(parsed, Target::Action(e.spec.to_string()));
+            assert!(
+                crate::chords::chord_for_spec(e.spec).is_some(),
+                "no transport chord for {}",
+                e.spec
+            );
+        }
+        for (spec, _label, _cat) in crate::actions::PICKER_HEAD
+            .iter()
+            .chain(crate::actions::PICKER_KEYS.iter())
+        {
+            if let Some(rest) = spec.strip_prefix("dbus:") {
+                assert!(
+                    crate::vocab::is_vocabulary(rest),
+                    "picker offers dead dbus target {spec}"
+                );
+            }
+            if spec.starts_with("keyboard:") {
+                // Picker specs may be chords in the
+                // keyboard:X+keyboard:Y join form; every
+                // segment must be a real capability.
+                for part in spec.split('+') {
+                    let name = part.strip_prefix("keyboard:").unwrap_or(part);
+                    assert!(
+                        crate::vocab::is_keyboard_capability(name),
+                        "picker offers dead keyboard target {spec}"
+                    );
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,201 @@
+version: 1
+kind: DeviceProfile
+name: niello-keys3
+description: Niello Handheld profile niello-keys3
+# Layer 3 (System) of the keys scheme. Since the vocabulary
+# remediation (Jan 1, 2027) the action buttons emit free
+# InputPlumber vocabulary names and the daemon translates
+# them to this layer's catalogue actions, gated on layer 3
+# being in force (tongs vocab.rs LAYER_ACTIONS) — the
+# catalogue event names themselves are not in InputPlumber's
+# DBus vocabulary and never fired. R3 and the stick ride the
+# chord transport (reserved niri chords, tongs chords.rs):
+# the stick because dispatch consumes its directionals
+# before any translation can see them, R3 because ui_r3 is
+# reserved for Lock in every context. Menu/L3 are the layer
+# controls (ui_touch advances, ui_select leaves). Guide,
+# Quick Access and Y keep their plain keyboard chords, as
+# authored.
+target_devices:
+- keyboard
+- mouse
+mapping:
+- name: Guide
+  source_event:
+    gamepad:
+      button: Guide
+  target_events:
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyT
+- name: Quick Access
+  source_event:
+    gamepad:
+      button: QuickAccess
+  target_events:
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyLeftShift
+  - keyboard: KeySlash
+- name: Select
+  source_event:
+    gamepad:
+      button: Select
+  target_events:
+  - dbus: ui_option
+- name: Menu
+  source_event:
+    gamepad:
+      button: Start
+  target_events:
+  - dbus: ui_touch
+- name: A Button
+  source_event:
+    gamepad:
+      button: South
+  target_events:
+  - dbus: ui_accept
+- name: B Button
+  source_event:
+    gamepad:
+      button: East
+  target_events:
+  - dbus: ui_back
+- name: X Button
+  source_event:
+    gamepad:
+      button: West
+  target_events:
+  - dbus: ui_context
+- name: Y Button
+  source_event:
+    gamepad:
+      button: North
+  target_events:
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyN
+- name: D-Up
+  source_event:
+    gamepad:
+      button: DPadUp
+  target_events:
+  - dbus: ui_volume_up
+- name: D-Down
+  source_event:
+    gamepad:
+      button: DPadDown
+  target_events:
+  - dbus: ui_volume_down
+- name: D-Left
+  source_event:
+    gamepad:
+      button: DPadLeft
+  target_events:
+  - dbus: ui_volume_mute
+- name: D-Right
+  source_event:
+    gamepad:
+      button: DPadRight
+  target_events:
+  - dbus: ui_quick2
+- name: LB
+  source_event:
+    gamepad:
+      button: LeftBumper
+  target_events:
+  - dbus: ui_l1
+- name: RB
+  source_event:
+    gamepad:
+      button: RightBumper
+  target_events:
+  - dbus: ui_r1
+- name: Left Trigger
+  source_event:
+    gamepad:
+      trigger:
+        name: LeftTrigger
+        deadzone: 0.2
+  target_events:
+  - dbus: ui_l2
+- name: Right Trigger
+  source_event:
+    gamepad:
+      trigger:
+        name: RightTrigger
+        deadzone: 0.2
+  target_events:
+  - dbus: ui_r2
+- name: R3
+  source_event:
+    gamepad:
+      button: RightStick
+  target_events:
+  # Chord transport: niri:ScreenshotWindow
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyLeftShift
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyF24
+- name: L3
+  source_event:
+    gamepad:
+      button: LeftStick
+  target_events:
+  - dbus: ui_select
+- name: Stick Up
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: up
+        deadzone: 0.3
+  target_events:
+  # Chord transport: noctalia:panel-toggle:session
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyLeftShift
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyQ
+- name: Stick Down
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: down
+        deadzone: 0.3
+  target_events:
+  # Chord transport: noctalia:notification-clear-active
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyLeftShift
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyJ
+- name: Stick Left
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: left
+        deadzone: 0.3
+  target_events:
+  # Chord transport: niri:MoveWorkspaceUp
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyLeftShift
+  - keyboard: KeyF23
+- name: Stick Right
+  source_event:
+    gamepad:
+      axis:
+        name: LeftStick
+        direction: right
+        deadzone: 0.3
+  target_events:
+  # Chord transport: niri:MoveWorkspaceDown
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyLeftMeta
+  - keyboard: KeyF22
+- name: Joystick Mouse
+  source_event:
+    gamepad:
+      axis:
+        name: RightStick
+  target_events:
+  - mouse:
+      motion:
+        speed_pps: 800

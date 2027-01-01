@@ -6,9 +6,9 @@
 # Guide/QuickAccess are checked before the intercept mode, so
 # they reach Tongs in PASS too). This profile maps the pad to the
 # virtual keyboard and mouse targets so desktop apps receive real
-# keys (A = Return, left stick = arrows, D-pad = F13-F16 niri
-# focus keys, RB = Meta+Shift move modifier) and a pointer from
-# the right stick.
+# keys (A = Return, left stick = scroll via Tongs, D-pad =
+# F13-F16 niri focus keys, RB = Meta+Shift move modifier) and a
+# pointer from the right stick.
 #
 # Schema verified against InputPlumber 0.86.1 on device (Dec 22,
 # 2026): profiles require `kind: DeviceProfile`, target ids are the
@@ -39,9 +39,10 @@ mapping:
 
   # D-pad to pad-only function keys, bound in handheld.kdl to niri
   # focus cycling (F13 left, F14 right, F15 up, F16 down). Plain
-  # arrows stay free for apps and for the left stick; niri binds on
-  # arrows would steal them. With RB held (Meta+Shift, below) the
-  # same keys move instead of focusing.
+  # arrows stay free for apps (the OSK profile's D-pad delivers
+  # them to the text caret); niri binds on arrows would steal
+  # them. With RB held (Meta+Shift, below) the same keys move
+  # instead of focusing.
   - name: D-Up
     source_event:
       gamepad:
@@ -67,9 +68,23 @@ mapping:
     target_events:
       - keyboard: KeyF14
 
-  # Left stick scrolls (Dec 31, 2026): the built-in ui_*
-  # deflection events; Tongs turns the stream into pointer
-  # scroll in both axes (see the shipped profile's comment).
+  # Left stick scrolls (Dec 31, 2026; it bound arrow keys
+  # before, which scroll vertically only by caret-following
+  # and do nothing horizontally in most apps — Gabriel's
+  # report). The four directions target InputPlumber's
+  # BUILT-IN directional DBus actions: the only names an axis
+  # source can deliver a value under (root-caused Dec 29,
+  # 2026; see niello-osk.yaml). Tongs turns the deflection
+  # stream into pointer scroll — both axes at once,
+  # proportional to the push, diagonal included (tongs
+  # scroll.rs, emitted through its virtual pointer). While
+  # the OSK is up, the OSK profile is the applied one and the
+  # same events step the keyboard instead; panels and the
+  # keys layers carry their own stick mappings and are
+  # unaffected. No deadzone is set: InputPlumber does not
+  # apply one on the axis->dbus path (its direction matching
+  # checks the component's sign only), so values stream from
+  # centre and Tongs' own threshold gates them.
   - name: Stick Left
     source_event:
       gamepad:
@@ -114,7 +129,12 @@ mapping:
           motion:
             speed_pps: 800
 
-  # Buttons: A confirms, B backs out, X deletes, Y moves focus
+  # Buttons: A confirms, B backs out, Y moves focus. X and View
+  # are DBus actions handled by Tongs: X is ui_action, a
+  # Backspace tap (in OSK mode a hold repeats; X never toggles
+  # the OSK — spec 6.7 amendment, Q5); View is ui_osk, the OSK
+  # toggle. InputPlumber has no long-press concept, so the
+  # split cannot live in this profile.
   - name: A Button
     source_event:
       gamepad:
@@ -200,6 +220,12 @@ mapping:
       - mouse:
           wheel:
             direction: up
+  # L3 is the shell's close/layer key (spec 8.8): Tongs
+  # splits dbus ui_l3 by duration — tap closes the focused
+  # window, hold enters the keys layer. This block was
+  # missing from the shipped profile and only existed in
+  # the on-device user copy (Jan 1, 2027); a fresh image
+  # would have had a dead L3 in the shell itself.
   - name: L3
     source_event:
       gamepad:

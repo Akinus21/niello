@@ -1041,19 +1041,29 @@ mod tests {
         // buttons therefore emit vocabulary names and the
         // daemon translates them back while the OSK is shown
         // (main.rs osk_vocab_event — the two must stay in step).
-        // X (ui_action), Guide, Quick Access, View and L3 were
-        // already vocabulary names and are unchanged.
+        // Guide, Quick Access, View and L3 were already
+        // vocabulary names and are unchanged.
+        //
+        // North/West are exchanged on purpose (Jan 1, 2027):
+        // on the Ally the evdev code names cross the X/Y pair
+        // (BTN_X is the NORTH code, BTN_Y the WEST code) and
+        // the pad emits label codes, so the printed X lands
+        // on source North and the printed Y on source West.
+        // Source North therefore carries ui_action (the
+        // printed X's Backspace) and source West carries
+        // ui_context (the printed Y's Space). See the shipped
+        // profile's header note; do not swap them back.
         let doc: Value = serde_yaml::from_str(SHIPPED_OSK).unwrap();
         let spec = |id: &str| binding_spec(&binding_of(&doc, control(id).unwrap()));
         assert_eq!(spec("left_trigger"), "dbus:ui_l2");
         assert_eq!(spec("right_trigger"), "dbus:ui_r2");
         assert_eq!(spec("south"), "dbus:ui_accept");
         assert_eq!(spec("east"), "dbus:ui_back");
-        assert_eq!(spec("north"), "dbus:ui_context");
+        assert_eq!(spec("north"), "dbus:ui_action");
         assert_eq!(spec("start"), "dbus:ui_option");
         assert_eq!(spec("left_bumper"), "dbus:ui_l1");
         assert_eq!(spec("right_bumper"), "dbus:ui_r1");
-        assert_eq!(spec("west"), "dbus:ui_action");
+        assert_eq!(spec("west"), "dbus:ui_context");
         // No mapping in the profile may target a ui_osk_* name:
         // that is the undeliverable class itself.
         for c in CONTROLS {

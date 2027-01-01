@@ -76,6 +76,14 @@ window-rule {
     open-fullscreen true
 }
 
+// Hearth, the console launcher (Dec 31, 2026): a true
+// fullscreen canvas, not just a maximized column — the grid
+// is the home surface of the handheld session.
+window-rule {
+    match app-id="org.blueak.hearth"
+    open-fullscreen true
+}
+
 // System shelf: settings and system tools that open as windows.
 window-rule {
     match app-id="org.gnome.Settings"

@@ -289,7 +289,7 @@ fn parse_localconfig(text: &str) -> BTreeMap<u32, (u64, u64)> {
 /// converted from SteamID64 to the account-id directory name.
 /// Falls back to whichever userdata directory's localconfig
 /// records the most played apps.
-fn active_account_dir(root: &Path) -> Option<String> {
+pub fn active_account_dir(root: &Path) -> Option<String> {
     let users_file = root.join("config/loginusers.vdf");
     if let Ok(text) = std::fs::read_to_string(&users_file) {
         if let Some(vdf) = vdf_parse(&text) {
@@ -412,7 +412,7 @@ fn bvdf_parse_dict(
     }
 }
 
-fn parse_shortcuts(data: &[u8]) -> Vec<Shortcut> {
+pub fn parse_shortcuts(data: &[u8]) -> Vec<Shortcut> {
     if data.first() != Some(&0x00) {
         return Vec::new();
     }
@@ -730,7 +730,7 @@ pub fn shortcut_command(sc: &Shortcut) -> Vec<String> {
 /// Spawn a command detached: its own process group, no stdio,
 /// no wait. The child must outlive this short-lived CLI (and
 /// the plugin service that ran it).
-fn spawn_detached(argv: &[String], cwd: Option<&Path>) -> std::io::Result<()> {
+pub fn spawn_detached(argv: &[String], cwd: Option<&Path>) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     if argv.is_empty() {
         return Err(std::io::Error::new(

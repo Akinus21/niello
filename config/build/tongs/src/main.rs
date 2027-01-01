@@ -106,6 +106,15 @@ enum Cmd {
         #[command(subcommand)]
         cmd: LibraryCmd,
     },
+    /// Unified launcher catalog (console launcher proposal,
+    /// Dec 31, 2026): Steam games + shortcuts + every desktop
+    /// app as one catalog, with the Tongs-owned favourites /
+    /// hidden / launch-log / focus-memory state. The Hearth
+    /// launcher renders what this serves.
+    Catalog {
+        #[command(subcommand)]
+        cmd: CatalogCmd,
+    },
     /// Per-app pad profiles (proposal Dec 29, 2026): the
     /// profile store — list, copy, create, delete, rename,
     /// and the app associations the resolution ladder reads.
@@ -192,6 +201,45 @@ enum LibraryCmd {
     Launch {
         /// Entry id, as printed by `tongs library list`.
         id: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum CatalogCmd {
+    /// Print the catalog as tab-separated rows: kind, id,
+    /// name, last_played, playtime_min, artwork ("-" when
+    /// none), running, meta, fav, icon, app_id, target,
+    /// hidden. Hidden apps are excluded unless --all.
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// Launch one entry by id ("steam:<appid>",
+    /// "shortcut:<appid>" or "app:<desktop-id>"), detached,
+    /// and stamp the catalog launch log.
+    Launch {
+        /// Entry id, as printed by `tongs catalog list`.
+        id: String,
+    },
+    /// Mark an entry a favourite (our own store; Steam
+    /// favourites are not imported).
+    Fav { id: String },
+    /// Remove an entry from favourites.
+    Unfav { id: String },
+    /// Hide an app from the launcher (apps only; games are
+    /// Steam's to hide).
+    Hide { id: String },
+    /// Undo a hide.
+    Unhide { id: String },
+    /// Print the hidden rows only (the management view).
+    Hidden,
+    /// Focus memory: with no flags, print "tab<TAB>id"; with
+    /// flags, record the launcher's last tab and/or tile.
+    Memory {
+        #[arg(long)]
+        tab: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
     },
 }
 
@@ -760,6 +808,71 @@ impl LauncherPairing {
     }
 }
 
+/// The Hearth launcher's window app id (console launcher
+/// proposal, Dec 31, 2026).
+const HEARTH_APP_ID: &str = "org.blueak.hearth";
+
+/// Guide tap on handheld: toggle the Hearth console launcher
+/// (proposal 5, Gabriel's Dec 31, 2026 decision — the stock
+/// Noctalia launcher keeps the desktop image only). Hearth is
+/// a resident window, so the toggle is focus-based: not
+/// running → spawn it; running but unfocused → focus it;
+/// focused → FocusWindowPrevious (back to whatever held focus
+/// before it; the app stays resident, per proposal 6). If the
+/// hearth binary is missing the stock launcher still opens —
+/// the front door must never be a dead button.
+fn toggle_hearth(shared: &Arc<Mutex<Shared>>, _signal: &Arc<ReconSignal>) {
+    let focused = shared
+        .lock()
+        .ok()
+        .and_then(|s| s.focused_app.clone())
+        .unwrap_or_default();
+    // Find Hearth's window, if it is running.
+    let mut hearth_id: Option<u64> = None;
+    if let Ok(niri) = NiriClient::from_env() {
+        if let Ok(reply) = niri_request_windows(&niri) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(reply.trim()) {
+                if let Some(wins) = v
+                    .get("Ok")
+                    .and_then(|o| o.get("Windows"))
+                    .and_then(|w| w.as_array())
+                {
+                    for w in wins {
+                        if w.get("app_id").and_then(|a| a.as_str()) == Some(HEARTH_APP_ID) {
+                            hearth_id = w.get("id").and_then(|i| i.as_u64());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    match hearth_id {
+        Some(id) => {
+            if let Ok(niri) = NiriClient::from_env() {
+                if focused == HEARTH_APP_ID {
+                    let _ = niri.action("FocusWindowPrevious", None);
+                } else {
+                    let _ = niri.focus_window(id);
+                }
+            }
+        }
+        None => {
+            let spawned = std::process::Command::new("systemd-run")
+                .args(["--user", "--scope", "--unit=hearth", "hearth"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !spawned {
+                eprintln!("tongs: guide tap: hearth spawn failed; stock launcher fallback");
+                toggle_stock_launcher(shared, _signal);
+            }
+        }
+    }
+}
+
 /// Guide press: toggle the stock Noctalia launcher, paired with
 /// the OSK as described on LauncherPairing. Explicit panel-open /
 /// panel-close (not panel-toggle) because Tongs owns the state.
@@ -1111,10 +1224,12 @@ fn handle_l3_action(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, valu
 /// library-home-options.md Q3, Dec 28, 2026). InputPlumber has
 /// no long-press, so Tongs splits Guide by duration with the
 /// same XHold machinery as L3: a release under the threshold is
-/// the tap — the stock launcher toggle, Gabriel's Dec 24, 2026
-/// decision, unchanged — while holding past it opens the
-/// Recents panel (akinus/niello-handheld:recents) once and
-/// swallows the release. The quick settings panel carries the
+/// the tap — since Dec 31, 2026 the Hearth console launcher
+/// (console launcher proposal 5; it was the stock launcher
+/// toggle under Gabriel's Dec 24, 2026 decision) — while
+/// holding past it opens the Recents panel
+/// (akinus/niello-handheld:recents) once and swallows the
+/// release. The quick settings panel carries the
 /// same Recents surface as a button, for discoverability.
 /// Shell mode only: in game mode the game profile maps Guide
 /// to the pad itself and ui_guide does not arrive.
@@ -1149,7 +1264,7 @@ fn handle_guide_event(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, va
             Err(_) => (None, false),
         };
         if in_shell && release == Some(XRelease::Tap) {
-            toggle_stock_launcher(shared, signal);
+            toggle_hearth(shared, signal);
         }
     }
 }
@@ -2840,6 +2955,27 @@ impl TongsService {
         toggle_stock_launcher(&self.shared, &self.recon);
     }
 
+    /// Guide-tap's surface as a D-Bus verb (console launcher
+    /// proposal, Dec 31, 2026): toggle the Hearth launcher.
+    fn open_hearth(&self) {
+        toggle_hearth(&self.shared, &self.recon);
+    }
+
+    /// The unified catalog as tab-separated rows (the
+    /// `tongs catalog list` format), for surfaces that speak
+    /// D-Bus rather than shelling to the CLI. Parsing happens
+    /// here in Rust, never in a renderer (the Dec 23 rule).
+    fn catalog_rows(&self) -> String {
+        let state = tongs::catalog::load_state(&tongs::catalog::state_path());
+        let entries = tongs::catalog::build_catalog(
+            &tongs::library::steam_root(),
+            tongs::catalog::load_desktop_entries(&tongs::catalog::desktop_dirs()),
+            &window_app_ids(),
+            &state,
+        );
+        tongs::catalog::format_rows(&entries, false)
+    }
+
     fn open_quick_settings(&self) {
         noctalia_panel_toggle("akinus/niello-handheld:quick");
     }
@@ -3886,6 +4022,7 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Hw { cmd } => run_hw(cmd),
         Cmd::Binds { cmd } => run_binds(cmd),
         Cmd::Library { cmd } => run_library(cmd),
+        Cmd::Catalog { cmd } => run_catalog(cmd),
         Cmd::Profiles { cmd } => run_profiles(cmd),
     }
 }
@@ -4146,6 +4283,97 @@ fn run_library(cmd: LibraryCmd) -> anyhow::Result<()> {
         }
         LibraryCmd::Launch { id } => {
             tongs::library::launch(&tongs::library::steam_root(), &id)
+        }
+    }
+}
+
+/// Window app ids with open windows, best-effort (an empty
+/// set when niri is unreachable: lists still render, just
+/// with nothing marked running). Shared by the catalog verbs;
+/// run_library keeps its own inline copy.
+fn window_app_ids() -> std::collections::HashSet<String> {
+    let mut app_ids = std::collections::HashSet::new();
+    if let Ok(niri) = NiriClient::from_env() {
+        if let Ok(reply) = niri_request_windows(&niri) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(reply.trim()) {
+                if let Some(wins) = v
+                    .get("Ok")
+                    .and_then(|o| o.get("Windows"))
+                    .and_then(|w| w.as_array())
+                {
+                    for w in wins {
+                        if let Some(a) = w.get("app_id").and_then(|a| a.as_str()) {
+                            app_ids.insert(a.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    app_ids
+}
+
+fn run_catalog(cmd: CatalogCmd) -> anyhow::Result<()> {
+    use tongs::catalog;
+    let state_file = catalog::state_path();
+    match cmd {
+        CatalogCmd::List { all } => {
+            let state = catalog::load_state(&state_file);
+            let entries = catalog::build_catalog(
+                &tongs::library::steam_root(),
+                catalog::load_desktop_entries(&catalog::desktop_dirs()),
+                &window_app_ids(),
+                &state,
+            );
+            print!("{}", catalog::format_rows(&entries, all));
+            Ok(())
+        }
+        CatalogCmd::Hidden => {
+            let state = catalog::load_state(&state_file);
+            let entries = catalog::build_catalog(
+                &tongs::library::steam_root(),
+                catalog::load_desktop_entries(&catalog::desktop_dirs()),
+                &window_app_ids(),
+                &state,
+            );
+            let hidden: Vec<_> = entries.into_iter().filter(|e| e.hidden).collect();
+            print!("{}", catalog::format_rows(&hidden, true));
+            Ok(())
+        }
+        CatalogCmd::Launch { id } => catalog::launch(
+            &tongs::library::steam_root(),
+            &catalog::desktop_dirs(),
+            &state_file,
+            &id,
+        ),
+        CatalogCmd::Fav { id } => {
+            catalog::set_favourite(&state_file, &id, true)?;
+            println!("favourite: {id}");
+            Ok(())
+        }
+        CatalogCmd::Unfav { id } => {
+            catalog::set_favourite(&state_file, &id, false)?;
+            println!("not favourite: {id}");
+            Ok(())
+        }
+        CatalogCmd::Hide { id } => {
+            catalog::set_hidden(&state_file, &id, true)?;
+            println!("hidden: {id}");
+            Ok(())
+        }
+        CatalogCmd::Unhide { id } => {
+            catalog::set_hidden(&state_file, &id, false)?;
+            println!("visible: {id}");
+            Ok(())
+        }
+        CatalogCmd::Memory { tab, id } => {
+            if tab.is_none() && id.is_none() {
+                let state = catalog::load_state(&state_file);
+                println!("{}\t{}", state.memory_tab, state.memory_id);
+            } else {
+                catalog::set_memory(&state_file, tab.as_deref(), id.as_deref())?;
+            }
+            Ok(())
         }
     }
 }

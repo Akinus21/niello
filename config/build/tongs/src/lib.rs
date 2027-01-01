@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod binds;
+pub mod catalog;
 pub mod classify;
 pub mod hardware;
 pub mod imbridge;

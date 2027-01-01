@@ -104,6 +104,17 @@ COPY usr/lib/os-release /usr/lib/os-release
 # resolve; Noctalia v5 is built from source below instead.
 RUN dnf install -y --skip-broken --nogpgcheck --repofrompath 'terra,https://repos.fyralabs.com/terra$releasever' terra-release
 
+# terra-gpg-keys (now a hard dependency of terra-release) moved the
+# Terra keys from /etc/pki/rpm-gpg to /usr/share/pki/rpm-gpg in 44-7,
+# ahead of Fedora's own relocation of packaged keys — but the
+# terra.repo terra-release ships still points gpgkey at the old
+# /etc/pki/rpm-gpg/RPM-GPG-KEY-terra$releasever path. With no file
+# there, every later dnf run dies opening the key. Bridge the two
+# with symlinks until upstream aligns the repo config; the glob
+# fails the build if the keys ever vanish from the new home too.
+RUN mkdir -p /etc/pki/rpm-gpg && \
+    ln -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-terra* /etc/pki/rpm-gpg/
+
 # ── Desktop Stack ────────────────────────────────────────────
 # gtk2 — provides libgdk-x11-2.0.so.0 (GTK2 GDK X11 backend)
 # gcr — provides gcr-prompter, the GTK dialog gnome-keyring D-Bus-activates

@@ -970,6 +970,26 @@ impl OskState {
     /// routing-grade in-rect position. Outside the rect (an
     /// output edge) it is simply the last app-region position.
     pub fn pointer_crossed(&mut self, pos: (f64, f64), now: Instant) {
+        // The witness's Leave reports its LAST app-region
+        // position, which sits a hair OUTSIDE the rectangle
+        // (the region is the rect's complement). Leaving the
+        // region with the OSK shown means entering the rect,
+        // so clamp the point onto the rect's edge and grade
+        // it Crossing: exact at the boundary, stale beyond
+        // it. Without the clamp, an RT pressed with the
+        // pointer visibly on the keyboard would route as a
+        // window click one pixel above it (rig-caught
+        // Dec 31, 2026).
+        if let Some(r) = self.rect {
+            if self.shown {
+                let clamped = (
+                    pos.0.clamp(r.x, r.x + r.w),
+                    pos.1.clamp(r.y, r.y + r.h),
+                );
+                self.set_pointer(clamped, PointerSource::Crossing, now);
+                return;
+            }
+        }
         if self.in_rect(pos) {
             self.set_pointer(pos, PointerSource::Crossing, now);
         } else {
@@ -2482,6 +2502,25 @@ mod tests {
         // No hop: the pointer is already on the key.
         assert_eq!(fx, vec![Effect::Click]);
         assert_eq!(st.cell_label(), Some("h"));
+        assert_eq!(st.focus(), OskFocus::Keyboard);
+    }
+
+    #[test]
+    fn crossing_clamps_onto_the_rect_edge() {
+        let mut st = shown_state();
+        // The witness's last app-region point sits just above
+        // the 132-tall rect at y=588: the crossing must land
+        // ON the edge, graded Crossing, not outside as a
+        // window position.
+        st.pointer_crossed((640.0, 587.4), Instant::now());
+        assert_eq!(st.pointer_source(), PointerSource::Crossing);
+        let fx = st.confirm_press();
+        // Degraded hop-press of the remembered cell — never
+        // a WindowClick.
+        assert!(
+            !fx.iter().any(|e| matches!(e, Effect::WindowClick(..))),
+            "fx={fx:?}"
+        );
         assert_eq!(st.focus(), OskFocus::Keyboard);
     }
 

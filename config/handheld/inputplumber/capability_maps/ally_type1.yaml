@@ -1,0 +1,137 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ShadowBlip/InputPlumber/main/rootfs/usr/share/inputplumber/schema/capability_map_v2.json
+# Niello's replacement for InputPlumber's stock Ally Type 1
+# capability map (vocabulary remediation item 8, Jan 1, 2027).
+# The image installs this file OVER
+# /usr/share/inputplumber/capability_maps/ally_type1.yaml, so
+# the Ally composite device (aly1, matched by
+# devices/50-rog_ally.yaml) loads it instead of the stock
+# schema-v1 map.
+#
+# It is the stock map converted to schema version 2 — every
+# stock entry preserved, re-expressed in the v2 evdev source
+# form — plus the two swap_west_north entries appended at
+# the end. The swap is the point: the kernel reports the
+# face buttons' codes by PRINTED label (BTN_X, BTN_Y) while
+# InputPlumber names its sources positionally, and the
+# kernel aliases make BTN_X the NORTH code and BTN_Y the
+# WEST code, so without the swap the printed X lands on
+# every profile's North entry and the printed Y on its West
+# entry. With the swap, source West is the west-position
+# button (printed X) and source North is the north-position
+# button (printed Y) in every profile, games included.
+# (InputPlumber ships these entries as the separate
+# swap_west_north map, but a device references exactly one
+# capability_map_id, so they are baked in here, the way the
+# ayn and retroid maps bake them in.)
+version: 2
+kind: CapabilityMap
+name: Ally Type 1
+id: aly1
+
+mapping:
+  - name: Control Center (Short)
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_F16
+          value_type: button
+    target_event:
+      gamepad:
+        button: Guide
+  - name: Control Center (Long)
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_LEFTCTRL
+          value_type: button
+      - evdev:
+          event_type: KEY
+          event_code: KEY_LEFTALT
+          value_type: button
+      - evdev:
+          event_type: KEY
+          event_code: KEY_DELETE
+          value_type: button
+    target_event:
+      gamepad:
+        button: Keyboard
+  - name: Control Center (Long)
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_F20
+          value_type: button
+    target_event:
+      gamepad:
+        button: Keyboard
+  - name: Armory Crate (Short)
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_PROG1
+          value_type: button
+    target_event:
+      gamepad:
+        button: QuickAccess
+  - name: Armory Crate (Short)
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_F19
+          value_type: button
+    target_event:
+      gamepad:
+        button: QuickAccess
+  - name: Armory Crate (Long)
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_F17
+          value_type: button
+    target_event:
+      gamepad:
+        button: QuickAccess2
+  - name: Left Paddle
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_F14
+          value_type: button
+    target_event:
+      gamepad:
+        button: LeftPaddle1
+  - name: Right Paddle
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: KEY_F15
+          value_type: button
+    target_event:
+      gamepad:
+        button: RightPaddle1
+
+  # Kernel reports NORTH/WEST by physical position, but Xbox
+  # layout relies on these swapped (the swap_west_north
+  # entries, baked in — see the header note).
+
+  - name: West Button
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: BTN_NORTH
+          value_type: button
+    target_event:
+      gamepad:
+        button: West
+
+  - name: North Button
+    source_events:
+      - evdev:
+          event_type: KEY
+          event_code: BTN_WEST
+          value_type: button
+    target_event:
+      gamepad:
+        button: North
+
+filtered_events: []

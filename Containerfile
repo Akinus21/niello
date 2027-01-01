@@ -1101,7 +1101,9 @@ RUN if [ "$SURFACE" = "true" ]; then \
 # the Surface display config, so the COPY steps stay unconditional
 # and inert on other variants.
 COPY config/handheld/niri/handheld.kdl /usr/share/niello/handheld.kdl
+COPY config/handheld/niri/tongs-chords.kdl /usr/share/niello/handheld/tongs-chords.kdl
 COPY config/handheld/inputplumber/profiles/ /usr/share/niello/handheld/inputplumber-profiles/
+COPY config/handheld/inputplumber/capability_maps/ally_type1.yaml /usr/share/niello/handheld/ally_type1.yaml
 COPY config/handheld/hardware-devices.toml /usr/share/niello/handheld/hardware-devices.toml
 COPY config/handheld/tongs-defaults.toml /usr/share/niello/handheld/tongs-defaults.toml
 COPY config/noctalia-handheld/plugins.toml /usr/share/niello/handheld-plugins.toml
@@ -1135,6 +1137,7 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         systemctl enable inputplumber.service powerstation.service; \
         mkdir -p /usr/share/inputplumber/profiles; \
         cp /usr/share/niello/handheld/inputplumber-profiles/*.yaml /usr/share/inputplumber/profiles/; \
+        cp /usr/share/niello/handheld/ally_type1.yaml /usr/share/inputplumber/capability_maps/ally_type1.yaml; \
         cp /usr/share/niello/handheld/systemd/tongs.service /etc/systemd/user/tongs.service; \
         cp /usr/share/niello/handheld/systemd/tongs-watchdog.service /etc/systemd/user/tongs-watchdog.service; \
         cp /usr/share/niello/handheld/systemd/wvkbd.service /etc/systemd/user/wvkbd.service; \
@@ -1150,6 +1153,7 @@ RUN if [ "$HANDHELD" = "true" ]; then \
         cp /usr/share/niello/handheld/logind.conf /etc/systemd/logind.conf.d/niello-handheld.conf; \
         cp /usr/share/niello/handheld/70-niello-handheld.rules /etc/udev/rules.d/70-niello-handheld.rules; \
         cp /usr/share/niello/handheld.kdl /etc/skel/.config/niri/handheld.kdl; \
+        cp /usr/share/niello/handheld/tongs-chords.kdl /etc/skel/.config/niri/tongs-chords.kdl; \
         cp /usr/share/niello/handheld-plugins.toml /etc/skel/.config/noctalia/plugins.toml; \
         mkdir -p /etc/skel/.local/share/keyrings; \
         printf '[keyring]\ndisplay-name=Default keyring\nctime=%s\nmtime=0\nlock-on-idle=false\nlock-after=false\n' "$(date +%s)" > /etc/skel/.local/share/keyrings/Default_keyring.keyring; \

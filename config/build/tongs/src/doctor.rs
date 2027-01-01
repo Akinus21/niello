@@ -220,10 +220,20 @@ pub fn run(paths: &DoctorPaths, dry_run: bool) -> Result<Report> {
     table.seed_factory_defaults();
 
     // Inventory: window app id -> desktop entry (first wins,
-    // the catalog's precedence).
+    // the catalog's precedence). Steam game shortcuts are
+    // excluded entirely: their Exec is a steam://rungameid/
+    // URL, their desktop ids are game TITLES that no window
+    // ever carries, and the games themselves resolve
+    // through steam_app_<id> detection — games are out of
+    // scope, so these entries are not apps for the doctor's
+    // purposes (which also makes the prune pass clean up
+    // any auto profiles an earlier build made for them).
     let entries = catalog::load_desktop_entries(&paths.desktop_dirs);
     let mut inventory: BTreeMap<String, &catalog::DesktopEntry> = BTreeMap::new();
     for e in &entries {
+        if e.exec.contains("steam://rungameid/") {
+            continue;
+        }
         inventory.entry(e.window_app_id()).or_insert(e);
     }
 
@@ -778,6 +788,42 @@ mod tests {
         // app falls back to its full slug.
         assert_eq!(b, "loupe");
         assert_eq!(a, "org-gnome-loupe");
+    }
+
+    #[test]
+    fn steam_game_shortcuts_are_out_of_scope() {
+        let fx = fixture();
+        // A Steam-created game shortcut: title-named desktop
+        // file, rungameid Exec. No profile is created, and
+        // an auto profile an earlier build made for one is
+        // pruned as vanished (the entry is not inventory).
+        let dir = &fx.paths.desktop_dirs[0];
+        std::fs::write(
+            dir.join("Borderlands 2.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Borderlands 2\nExec=steam steam://rungameid/49520\n",
+        )
+        .unwrap();
+        let report = run(&fx.paths, false).unwrap();
+        assert!(report.created.is_empty(), "{:?}", report.lines());
+        // Simulate the earlier build's mistake, then re-run.
+        std::fs::write(
+            &fx.paths.user_table,
+            "[apps.\"Borderlands 2\"]\nprofile = \"borderlands-2\"\nauto = true\n\n[profiles.\"borderlands-2\"]\nclass = \"tuned\"\nlabel = \"Borderlands 2\"\norigin = \"auto\"\n",
+        )
+        .unwrap();
+        let doc = crate::binds::empty_profile("borderlands-2");
+        std::fs::write(
+            fx.paths.user_dir.join("borderlands-2.yaml"),
+            serde_yaml::to_string(&doc).unwrap(),
+        )
+        .unwrap();
+        // The fixture's "seed" is niello-shell WITH a marker
+        // key, so an empty_profile copy is not seed-equal and
+        // the file is kept; the association must still go.
+        let report = run(&fx.paths, false).unwrap();
+        assert_eq!(report.pruned.len(), 1, "{:?}", report.lines());
+        let t = load_table(&fx);
+        assert_eq!(t.user_association("Borderlands 2"), None);
     }
 
     #[test]

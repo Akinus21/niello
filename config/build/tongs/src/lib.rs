@@ -1,8 +1,10 @@
 pub mod actions;
 pub mod binds;
 pub mod catalog;
+pub mod chords;
 pub mod classify;
 pub mod doctor;
+pub mod exec;
 pub mod hardware;
 pub mod imbridge;
 pub mod inputplumber;
@@ -21,5 +23,6 @@ pub mod profile;
 pub mod resolve;
 pub mod scroll;
 pub mod store;
+pub mod vocab;
 pub mod vpointer;
 pub mod witness;

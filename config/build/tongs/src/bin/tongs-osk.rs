@@ -795,7 +795,6 @@ fn main() {
         // Drain daemon state lines.
         let mut new_state: Option<SurfState> = None;
         while let Ok(line) = rx.try_recv() {
-            eprintln!("tongs-osk: line: {line}");
             if let Some(st) = parse_state(&line) {
                 new_state = Some(st);
             }

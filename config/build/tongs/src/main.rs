@@ -137,6 +137,20 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Execute one catalogue action by spec
+    /// (niri:FocusColumnLeft, noctalia:volume-up, ...). The
+    /// chord transport's reserved niri binds spawn this: a
+    /// pad profile binding for an action emits the action's
+    /// chord as keyboard targets, niri consumes the chord and
+    /// runs the action back through here (crate::chords).
+    Action {
+        /// The catalogue spec to execute.
+        spec: String,
+    },
+    /// Print the chord transport's niri bind block
+    /// (tongs-chords.kdl) to stdout, regenerated from the
+    /// current catalogue assignment.
+    Chords,
 }
 
 #[derive(Subcommand)]
@@ -1883,11 +1897,186 @@ fn ui_event_action(event: &str, value: f64) -> Option<UiAction> {
         // action used to fire on press, hold = Recents panel).
         "ui_quick" => Some(UiAction::OpenQuickSettings),
         "ui_osk" => Some(UiAction::ToggleOsk),
-        // Bindable from the keybind surface (spec 8.7); not part
-        // of the shipped profile's own mappings.
+        // Lock rides ui_r3 since the vocabulary remediation
+        // (audit item 4, Jan 1, 2027): ui_lock is not in
+        // InputPlumber's vocabulary and could never arrive
+        // from the pad. ui_r3 is reserved for it in every
+        // translation context (vocab.rs), so this mapping is
+        // unambiguous. ui_lock stays as a legacy alias for
+        // the OskEvent verification hook, the one path that
+        // can still deliver it.
+        "ui_r3" => Some(UiAction::Lock),
         "ui_lock" => Some(UiAction::Lock),
         "ui_screenshot" => Some(UiAction::Screenshot),
         _ => None,
+    }
+}
+
+/// The translation context for one pad event (vocab.rs):
+/// derived from the daemon state the reconciler maintains —
+/// the keys layer in force, whether a panel is open, and the
+/// resolved base profile. The OSK being shown forces Other:
+/// while it is up, niello-osk is the applied profile and its
+/// badge names belong to the OSK machinery (which runs
+/// earlier in dispatch), never to these tables.
+fn translation_context(shared: &Arc<Mutex<Shared>>) -> tongs::vocab::Context {
+    use tongs::vocab::Context;
+    if osk_shown() {
+        return Context::Other;
+    }
+    match shared.lock() {
+        Ok(sh) => {
+            if sh.mode != Mode::Shell {
+                Context::Other
+            } else if !sh.panel.is_empty() {
+                Context::Panel
+            } else if sh.layer >= 2 {
+                Context::KeysLayer(sh.layer)
+            } else if sh.layer == 1 || sh.resolved.profile == tongs::mode::LAYER_PROFILES[1] {
+                Context::KeysBase
+            } else if sh.resolved.profile == "niello-hearth" {
+                Context::Hearth
+            } else {
+                Context::ShellDerived
+            }
+        }
+        Err(_) => Context::Other,
+    }
+}
+
+/// Emit one key by xkb keysym, verbatim (no keysym_for label
+/// mapping): the vocabulary tables carry real keysyms
+/// (Return, Page_Down, Menu) for the daemon-mediated keys.
+fn send_key_direct(keysym: &str) {
+    let _ = std::process::Command::new("wtype")
+        .args(["-k", keysym])
+        .status();
+}
+
+/// Emit a modifier chord by xkb names: modifiers down, key,
+/// modifiers up (wtype -M/-m), the daemon-mediated form of
+/// the trigger bindings (audit item 9).
+fn send_chord(mods: &[&str], keysym: &str) {
+    let mut cmd = std::process::Command::new("wtype");
+    for m in mods {
+        cmd.args(["-M", m]);
+    }
+    cmd.args(["-k", keysym]);
+    for m in mods.iter().rev() {
+        cmd.args(["-m", m]);
+    }
+    let _ = cmd.status();
+}
+
+/// One pad UI event, fully dispatched. THE entry point for
+/// both the InputPlumber watcher (the physical path) and the
+/// OskEvent D-Bus verification hook, so the two can never
+/// drift apart. Order: press-to-capture (its profile replaces
+/// every other mapping while it runs), the OSK machinery, L3,
+/// Guide, the gated vocabulary translations (audit items 1,
+/// 2, 5 and 9), layer navigation, catalogue actions, and the
+/// shell fallthrough actions.
+fn dispatch_ui_event(
+    shared: &Arc<Mutex<Shared>>,
+    signal: &Arc<ReconSignal>,
+    event: &str,
+    value: f64,
+) {
+    // Press-to-capture events (vocabulary names under the
+    // capture profile, binds::CAPTURE_EVENTS) are checked
+    // first: while a capture runs, a press must complete the
+    // capture and nothing else.
+    let captured = match shared.lock() {
+        Ok(mut sh) => sh.capture.on_event(event, value),
+        Err(_) => false,
+    };
+    if captured {
+        eprintln!("tongs: capture: identified {event}");
+        signal.bump();
+        return;
+    }
+    // X (ui_action) and the OSK step-mode events (ui_osk_*)
+    // are press/release pairs routed into the OSK machinery;
+    // see handle_pad_osk_event.
+    if handle_pad_osk_event(shared, signal, event, value) {
+        return;
+    }
+    // L3 is the same shape (tap = close window, hold = keys
+    // layer); see handle_l3_action (spec 8.8).
+    if event == "ui_l3" {
+        handle_l3_action(shared, signal, value);
+        return;
+    }
+    // Guide likewise (tap = launcher, hold = Recents panel);
+    // see handle_guide_event.
+    if event == "ui_guide" {
+        handle_guide_event(shared, signal, value);
+        return;
+    }
+    // The gated vocabulary translations: free names carrying
+    // per-profile meanings (shell D-Pad/Menu, the keys
+    // scheme's layer controls, layers 2–4's action sets, the
+    // daemon-mediated trigger keys). A translated event is
+    // consumed here, press edge only for actions and keys;
+    // layer controls keep their press/release split inside
+    // handle_layer_event.
+    match tongs::vocab::translate(translation_context(shared), event) {
+        Some(tongs::vocab::Translated::Event(name)) => {
+            if name == "ui_layer" || name == "ui_layer_next" {
+                handle_layer_event(shared, signal, name, value);
+            } else if value >= 0.5 {
+                if let Some(entry) = tongs::actions::by_event(name) {
+                    execute_action(entry);
+                }
+            }
+            return;
+        }
+        Some(tongs::vocab::Translated::Key(keysym)) => {
+            if value >= 0.5 {
+                send_key_direct(keysym);
+            }
+            return;
+        }
+        Some(tongs::vocab::Translated::Chord(mods, keysym)) => {
+            if value >= 0.5 {
+                send_chord(mods, keysym);
+            }
+            return;
+        }
+        None => {}
+    }
+    // Keys-layer navigation (spec 8.8): ui_layer /
+    // ui_layer_next, for events no translation claimed.
+    if handle_layer_event(shared, signal, event, value) {
+        return;
+    }
+    // Catalogue actions (spec 8.7 amendment, Dec 25, 2026):
+    // a legacy profile may still carry one as a DBus target
+    // with the catalogue's event name; resolve and execute on
+    // the press edge only. (New bindings ride the chord
+    // transport and never arrive here.)
+    if let Some(entry) = tongs::actions::by_event(event) {
+        if value >= 0.5 {
+            execute_action(entry);
+        }
+        return;
+    }
+    match ui_event_action(event, value) {
+        Some(UiAction::OpenQuickSettings) => {
+            noctalia_panel_toggle("akinus/niello-handheld:quick")
+        }
+        Some(UiAction::ToggleOsk) => osk_toggle(shared, signal),
+        Some(UiAction::Lock) => {
+            let _ = std::process::Command::new("loginctl")
+                .args(["lock-session"])
+                .status();
+        }
+        Some(UiAction::Screenshot) => {
+            if let Ok(niri) = NiriClient::from_env() {
+                let _ = niri.screenshot();
+            }
+        }
+        None => {}
     }
 }
 
@@ -1925,102 +2114,22 @@ async fn watch_inputplumber_ui_events(
     while let Some(msg) = stream.next().await {
         let Ok(msg) = msg else { continue };
         if let Ok((event, value)) = msg.body().deserialize::<(String, f64)>() {
-            // Press-to-capture events (cap_<control>, spec 8.7)
-            // are checked first: while a capture runs, the
-            // capture profile replaces every shell mapping, so a
-            // press must complete the capture and nothing else —
-            // and its release is never acted on.
-            let captured = match shared.lock() {
-                Ok(mut sh) => sh.capture.on_event(&event, value),
-                Err(_) => false,
-            };
-            if captured {
-                eprintln!("tongs: capture: identified {event}");
-                signal.bump();
-                continue;
-            }
-            // X (ui_action) and the OSK step-mode events
-            // (ui_osk_*) are press/release pairs routed into
-            // the OSK machinery; see handle_pad_osk_event.
-            if handle_pad_osk_event(&shared, &signal, &event, value) {
-                continue;
-            }
-            // L3 is the same shape (tap = close window, hold =
-            // keys layer); see handle_l3_action (spec 8.8).
-            if event == "ui_l3" {
-                handle_l3_action(&shared, &signal, value);
-                continue;
-            }
-            // Guide likewise (tap = stock launcher, hold =
-            // Recents panel); see handle_guide_event.
-            if event == "ui_guide" {
-                handle_guide_event(&shared, &signal, value);
-                continue;
-            }
-            // Keys-layer navigation (spec 8.8): ui_layer /
-            // ui_layer_next, handled by the same function the
-            // OskEvent verification hook routes to.
-            if handle_layer_event(&shared, &signal, &event, value) {
-                continue;
-            }
-            // Catalogue actions (spec 8.7 amendment, Dec 25,
-            // 2026): a control bound to a niri action or a
-            // Noctalia command rides as a DBus target with the
-            // catalogue's event name; resolve and execute on
-            // the press edge only.
-            if let Some(entry) = tongs::actions::by_event(&event) {
-                if value >= 0.5 {
-                    execute_action(entry);
-                }
-                continue;
-            }
-            match ui_event_action(&event, value) {
-                Some(UiAction::OpenQuickSettings) => {
-                    noctalia_panel_toggle("akinus/niello-handheld:quick")
-                }
-                Some(UiAction::ToggleOsk) => osk_toggle(&shared, &signal),
-                Some(UiAction::Lock) => {
-                    let _ = std::process::Command::new("loginctl")
-                        .args(["lock-session"])
-                        .status();
-                }
-                Some(UiAction::Screenshot) => {
-                    if let Ok(niri) = NiriClient::from_env() {
-                        let _ = niri.screenshot();
-                    }
-                }
-                None => {}
-            }
+            dispatch_ui_event(&shared, &signal, &event, value);
         }
     }
 }
 
 /// Execute one catalogue action on a pad press (spec 8.7
-/// amendment, Dec 25, 2026). Niri actions go over the IPC
-/// socket with the entry's complete argument object; Noctalia
-/// commands shell to `noctalia msg` with the entry's argv —
-/// the same two mechanisms the shell's own ui_* handlers use.
+/// amendment, Dec 25, 2026). The implementation is
+/// tongs::exec::execute, shared with the `tongs action` verb
+/// the chord transport's niri binds spawn, so a daemon-fired
+/// action and a chord-fired action cannot drift apart.
 /// Failures are logged, never fatal: a dead compositor must
 /// not take the event watcher down with it.
 fn execute_action(entry: &tongs::actions::ActionEntry) {
-    match entry.exec {
-        tongs::actions::Exec::Niri { action, args } => {
-            let parsed: serde_json::Value = match serde_json::from_str(args) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!("tongs: bind action {}: bad args json: {e}", entry.spec);
-                    return;
-                }
-            };
-            match NiriClient::from_env().and_then(|n| n.action(action, Some(parsed))) {
-                Ok(()) => eprintln!("tongs: bind action: {} fired", entry.spec),
-                Err(e) => eprintln!("tongs: bind action {} failed: {e}", entry.spec),
-            }
-        }
-        tongs::actions::Exec::Msg { argv } => {
-            noctalia_msg(argv);
-            eprintln!("tongs: bind action: {} fired", entry.spec);
-        }
+    match tongs::exec::execute(entry) {
+        Ok(()) => eprintln!("tongs: bind action: {} fired", entry.spec),
+        Err(e) => eprintln!("tongs: bind action {} failed: {e}", entry.spec),
     }
 }
 
@@ -3684,27 +3793,16 @@ impl TongsService {
         }
     }
 
-    /// Verification hook for OSK step mode (spec 6.7 amendment)
-    /// and the keys layers (spec 8.8): feed one pad event
-    /// (ui_action, ui_osk_*, ui_l3, ui_layer, ui_layer_next,
-    /// ui_guide) into the same dispatch the InputPlumber
-    /// watcher uses, so those paths can be exercised without
-    /// a physical pad.
+    /// Verification hook for the pad dispatch (spec 6.7
+    /// amendment; spec 8.8): feed one pad event into
+    /// dispatch_ui_event — literally the same function the
+    /// InputPlumber watcher runs — so the OSK machinery, the
+    /// keys layers, press-to-capture and the vocabulary
+    /// translations can be exercised without a physical pad.
     /// Remote input injection cannot prove physical pad
     /// behaviour; this only drives the daemon's own dispatch.
     fn osk_event(&self, event: String, value: f64) {
-        if handle_pad_osk_event(&self.shared, &self.recon, &event, value) {
-            return;
-        }
-        if event == "ui_l3" {
-            handle_l3_action(&self.shared, &self.recon, value);
-            return;
-        }
-        if event == "ui_guide" {
-            handle_guide_event(&self.shared, &self.recon, value);
-            return;
-        }
-        handle_layer_event(&self.shared, &self.recon, &event, value);
+        dispatch_ui_event(&self.shared, &self.recon, &event, value);
     }
 
     /// Arm press-to-capture (spec 8.7): writes the capture
@@ -4370,6 +4468,29 @@ fn run_binds(cmd: BindsCmd) -> anyhow::Result<()> {
                 spec
             };
             let targets = binds::parse_binding(&spec)?;
+            // Item 9 guard (vocabulary audit follow-up,
+            // Jan 1, 2027): keyboard targets sourced from the
+            // analog triggers emit nothing on the physical
+            // path — Gabriel's witnessed RT/LT presses in
+            // niello-keys produced nothing at all — and a
+            // catalogue action's chord is keyboard targets,
+            // so both are refused on trigger controls. Trigger
+            // bindings ride dbus: vocabulary names, which the
+            // daemon translates per profile (vocab.rs).
+            if matches!(c.source, binds::SourceKind::Trigger(_)) {
+                if let Some(ts) = &targets {
+                    if ts.iter().any(|t| {
+                        matches!(t, binds::Target::Keyboard(_) | binds::Target::Action(_))
+                    }) {
+                        anyhow::bail!(
+                            "trigger controls cannot carry keyboard or action targets: \
+                             InputPlumber emits nothing for keyboard targets sourced \
+                             from the analog triggers (audit item 9). Bind a dbus: \
+                             vocabulary name instead; the daemon translates it."
+                        );
+                    }
+                }
+            }
             let (mut doc, _) = binds::load_or_seed(profile_name)?;
             binds::set_binding(&mut doc, c, targets.clone())?;
             let path = binds::save_user_profile(profile_name, &doc)?;
@@ -4783,6 +4904,15 @@ async fn main() -> anyhow::Result<()> {
         Cmd::SetVrr { on } => run_set_vrr(parse_on_off(&on)?),
         Cmd::Hw { cmd } => run_hw(cmd),
         Cmd::Binds { cmd } => run_binds(cmd),
+        Cmd::Action { spec } => {
+            let entry = tongs::actions::by_spec(&spec)
+                .ok_or_else(|| anyhow::anyhow!("unknown action spec: {spec}"))?;
+            tongs::exec::execute(entry)
+        }
+        Cmd::Chords => {
+            print!("{}", tongs::chords::render_kdl());
+            Ok(())
+        }
         Cmd::Library { cmd } => run_library(cmd),
         Cmd::Catalog { cmd } => run_catalog(cmd),
         Cmd::Profiles { cmd } => run_profiles(cmd),

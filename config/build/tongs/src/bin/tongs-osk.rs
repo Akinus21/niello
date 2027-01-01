@@ -808,6 +808,12 @@ fn main() {
                 app.unmap();
             }
         }
+        // Retry the map until it lands: the first state line
+        // can arrive before the registry globals are bound,
+        // and a map attempted then has nothing to build with.
+        if app.state.shown && app.surface.is_none() {
+            app.map(&qh);
+        }
         let _ = queue.dispatch_pending(&mut app);
         if app.dirty && app.configured {
             app.redraw();

@@ -122,6 +122,53 @@ pub fn parse_event(line: &str) -> anyhow::Result<NiriEvent> {
     Ok(NiriEvent::Other(line.to_string()))
 }
 
+/// Parse a `"Windows"` request reply: `{"Ok":{"Windows":[…]}}`.
+pub fn parse_windows_reply(reply: &str) -> anyhow::Result<Vec<NiriWindow>> {
+    let v: serde_json::Value = serde_json::from_str(reply.trim())?;
+    if let Some(e) = v.get("Err") {
+        anyhow::bail!("niri Windows query failed: {e}");
+    }
+    let arr = v
+        .get("Ok")
+        .and_then(|o| o.get("Windows"))
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("unexpected niri Windows reply: {reply}"))?;
+    Ok(serde_json::from_value(arr)?)
+}
+
+/// Parse a `"Workspaces"` request reply:
+/// `{"Ok":{"Workspaces":[…]}}`.
+pub fn parse_workspaces_reply(reply: &str) -> anyhow::Result<Vec<NiriWorkspace>> {
+    let v: serde_json::Value = serde_json::from_str(reply.trim())?;
+    if let Some(e) = v.get("Err") {
+        anyhow::bail!("niri Workspaces query failed: {e}");
+    }
+    let arr = v
+        .get("Ok")
+        .and_then(|o| o.get("Workspaces"))
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("unexpected niri Workspaces reply: {reply}"))?;
+    Ok(serde_json::from_value(arr)?)
+}
+
+/// Parse a `"FocusedWindow"` request reply:
+/// `{"Ok":{"FocusedWindow":{…}}}` or a null FocusedWindow when
+/// nothing holds focus.
+pub fn parse_focused_window_reply(reply: &str) -> anyhow::Result<Option<NiriWindow>> {
+    let v: serde_json::Value = serde_json::from_str(reply.trim())?;
+    if let Some(e) = v.get("Err") {
+        anyhow::bail!("niri FocusedWindow query failed: {e}");
+    }
+    let fw = v
+        .get("Ok")
+        .and_then(|o| o.get("FocusedWindow"))
+        .ok_or_else(|| anyhow::anyhow!("unexpected niri FocusedWindow reply: {reply}"))?;
+    if fw.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(fw.clone())?))
+}
+
 pub struct NiriClient {
     path: PathBuf,
 }
@@ -197,6 +244,32 @@ impl NiriClient {
             .and_then(|o| o.get("Outputs"))
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("unexpected niri Outputs reply: {reply}"))
+    }
+
+    /// Query the current window list — the same payload the
+    /// event stream's WindowsChanged carries. The daemon's
+    /// reconcile pass rebuilds its window map from this query:
+    /// the stream is best-effort in practice (it has gone
+    /// silently stale in the field more than once), so the map
+    /// cannot be trusted to be complete on stream data alone.
+    pub fn windows(&self) -> anyhow::Result<Vec<NiriWindow>> {
+        let reply = self.request("\"Windows\"")?;
+        parse_windows_reply(&reply)
+    }
+
+    /// Query the current workspace list (the WorkspacesChanged
+    /// payload), for the same reconcile pass.
+    pub fn workspaces(&self) -> anyhow::Result<Vec<NiriWorkspace>> {
+        let reply = self.request("\"Workspaces\"")?;
+        parse_workspaces_reply(&reply)
+    }
+
+    /// Query the currently focused window, if any. This is the
+    /// authoritative focus the reconcile pass compares the
+    /// stream-tracked focus against.
+    pub fn focused_window(&self) -> anyhow::Result<Option<NiriWindow>> {
+        let reply = self.request("\"FocusedWindow\"")?;
+        parse_focused_window_reply(&reply)
     }
 
     /// Set an output's mode to a specific advertised mode.
@@ -335,6 +408,29 @@ mod tests {
             }
             other => panic!("wrong event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_query_replies_for_reconcile() {
+        let wins = parse_windows_reply(
+            r#"{"Ok":{"Windows":[{"id":45,"title":"Iron","app_id":"org.blueak.iron","workspace_id":1,"is_focused":true},{"id":46,"title":"Alacritty","app_id":"Alacritty","workspace_id":1,"is_focused":false}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(wins.len(), 2);
+        assert_eq!(wins[0].id, 45);
+        assert!(wins[0].is_focused);
+
+        let fw = parse_focused_window_reply(
+            r#"{"Ok":{"FocusedWindow":{"id":45,"title":"Iron","app_id":"org.blueak.iron","workspace_id":1,"is_focused":true}}}"#,
+        )
+        .unwrap();
+        assert_eq!(fw.map(|w| w.id), Some(45));
+
+        let none = parse_focused_window_reply(r#"{"Ok":{"FocusedWindow":null}}"#).unwrap();
+        assert!(none.is_none());
+
+        assert!(parse_windows_reply(r#"{"Err":"nope"}"#).is_err());
+        assert!(parse_focused_window_reply(r#"{"Ok":{}}"#).is_err());
     }
 
     #[test]

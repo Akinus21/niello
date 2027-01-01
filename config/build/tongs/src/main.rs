@@ -2024,6 +2024,14 @@ struct DaemonCore {
     pending_toast: Option<(ResolvedState, Instant)>,
     /// toast_key() of the last toast actually fired.
     last_toasted: String,
+    /// Window id the core currently believes is focused,
+    /// tracked at id level (shared.focused_app is app-id
+    /// level) so the reconcile pass can compare it against a
+    /// fresh niri query and repair a stream that went stale.
+    focused_id: Option<u64>,
+    /// When the last reconcile pass ran; periodic() re-runs
+    /// it on a slow throttle.
+    last_reconcile: Instant,
 }
 
 impl DaemonCore {
@@ -2123,11 +2131,67 @@ impl DaemonCore {
         }
     }
 
+    /// Rebuild the window/workspace maps and the tracked
+    /// focus from direct niri queries, repairing whatever the
+    /// event stream dropped. The stream is the fast path but
+    /// it is not reliable: it went silently stale in the field
+    /// on Dec 29, 2026 (a ~15-minute stall, dead-on-start
+    /// instances) and again on Jan 1, 2027, when the daemon
+    /// resolved Bazaar one minute after starting and then
+    /// never tracked another focus change — Iron's shipped
+    /// association never applied, and the only route to its
+    /// Settings was the manual L3-hold layer path. This pass
+    /// runs at startup, on every stream (re)connect, and every
+    /// few seconds from periodic(); when the query agrees
+    /// with the tracked state it changes nothing.
+    fn reconcile_focus(&mut self) {
+        self.last_reconcile = Instant::now();
+        // Each query's result is owned, so no borrow of
+        // self.niri is alive while the maps are rebuilt.
+        let wins = match self.niri.as_ref().map(|n| n.windows()) {
+            Some(Ok(w)) => w,
+            Some(Err(e)) => {
+                eprintln!("tongs: reconcile: windows query failed: {e}");
+                return;
+            }
+            None => return,
+        };
+        let before: Vec<u64> = self.windows.keys().copied().collect();
+        self.windows = wins.into_iter().map(|w| (w.id, w)).collect();
+        for old in before {
+            if !self.windows.contains_key(&old) {
+                self.history.forget(old);
+            }
+        }
+        if let Some(Ok(ws)) = self.niri.as_ref().map(|n| n.workspaces()) {
+            self.workspaces = ws.into_iter().map(|w| (w.id, w)).collect();
+        }
+        let focused = match self.niri.as_ref().map(|n| n.focused_window()) {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => {
+                eprintln!("tongs: reconcile: focused-window query failed: {e}");
+                return;
+            }
+            None => return,
+        };
+        let fid = focused.map(|w| w.id);
+        if fid != self.focused_id {
+            eprintln!(
+                "tongs: reconcile: focus {:?} -> {:?} (stream had it wrong)",
+                self.focused_id, fid
+            );
+            self.on_focus(fid);
+        }
+    }
+
     /// The 200 ms tick's housekeeping (the run loop calls
     /// this whenever the niri socket times out): store
     /// reloads, runtime re-resolve requests, and the
     /// debounced resolution toast.
     fn periodic(&mut self) {
+        if self.last_reconcile.elapsed() >= Duration::from_secs(3) {
+            self.reconcile_focus();
+        }
         if self.maybe_reload_overrides() {
             if let Ok(mut sh) = self.shared.lock() {
                 sh.store_gen += 1;
@@ -2304,9 +2368,30 @@ impl DaemonCore {
 
     fn on_focus(&mut self, id: Option<u64>) {
         let now = Instant::now();
+        self.focused_id = id;
         self.maybe_reload_overrides();
         match id {
             Some(wid) => {
+                if !self.windows.contains_key(&wid) {
+                    // The focus event beat the window's
+                    // WindowsChanged — or the stream dropped
+                    // that event entirely. Refresh the map from
+                    // a direct query and look again. The old
+                    // code fell through silently here, which is
+                    // how a dropped event became a permanently
+                    // wrong focus state (Jan 1, 2027: Iron's
+                    // shipped profile never applied).
+                    let fresh = self.niri.as_ref().and_then(|n| n.windows().ok());
+                    if let Some(wins) = fresh {
+                        self.windows =
+                            wins.into_iter().map(|w| (w.id, w)).collect();
+                    }
+                    if !self.windows.contains_key(&wid) {
+                        eprintln!(
+                            "tongs: focus event for unknown window {wid}; ignoring"
+                        );
+                    }
+                }
                 if let Some(w) = self.windows.get(&wid).cloned() {
                     let ws_name = w
                         .workspace_id
@@ -2462,88 +2547,110 @@ impl DaemonCore {
         // state we can see, then follow the event stream.
         let startup = StateMachine::startup_actions(false);
         self.apply(startup);
-        let niri = match &self.niri {
-            Some(n) => match n.event_stream() {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("tongs: cannot open niri event stream: {e}");
-                    return;
-                }
-            },
-            None => {
-                eprintln!("tongs: no niri socket; daemon idle (not in a niri session)");
-                return;
-            }
-        };
-        let mut reader = niri;
-        let mut line = String::new();
+        if self.niri.is_none() {
+            eprintln!("tongs: no niri socket; daemon idle (not in a niri session)");
+            return;
+        }
+        // Seed from direct queries before following the stream,
+        // so the daemon starts from the focus as it actually is
+        // even if the stream's initial snapshot races or drops.
+        self.reconcile_focus();
+        // The stream is consumed inside a reconnect loop: the
+        // old shape opened it once and broke out permanently on
+        // the first error or EOF, leaving a live daemon whose
+        // focus state was frozen at whatever it last saw (the
+        // Jan 1, 2027 failure behind Iron's unapplied profile).
+        // A dead stream now costs a reconnect, not the core.
         loop {
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if let Ok(ev) = tongs::niri::parse_event(&line) {
-                        match ev {
-                            NiriEvent::WindowsChanged(wins) => {
-                                let before: Vec<u64> =
-                                    self.windows.keys().copied().collect();
-                                self.windows =
-                                    wins.into_iter().map(|w| (w.id, w)).collect();
-                                for old in before {
-                                    if !self.windows.contains_key(&old) {
-                                        self.history.forget(old);
-                                        let acts = self
-                                            .sm
-                                            .handle(Event::GameClosed, Instant::now());
-                                        self.apply(acts);
-                                        if let Some(niri) = &self.niri {
-                                            if let Some(target) =
-                                                self.history.refocus_target(old)
-                                            {
-                                                let _ = niri.focus_window(target);
+            let mut reader = loop {
+                match self.niri.as_ref().map(|n| n.event_stream()) {
+                    Some(Ok(s)) => break s,
+                    Some(Err(e)) => {
+                        eprintln!(
+                            "tongs: cannot open niri event stream: {e}; retrying"
+                        );
+                        self.periodic();
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    None => return,
+                }
+            };
+            // A fresh stream replays niri's snapshot; reconcile
+            // anyway — the query is authoritative and cheap.
+            self.reconcile_focus();
+            let mut line = String::new();
+            let mut stream_dead = false;
+            while !stream_dead {
+                match reader.read_line(&mut line) {
+                    Ok(0) => {
+                        eprintln!("tongs: niri event stream closed; reconnecting");
+                        stream_dead = true;
+                    }
+                    Ok(_) => {
+                        if let Ok(ev) = tongs::niri::parse_event(&line) {
+                            match ev {
+                                NiriEvent::WindowsChanged(wins) => {
+                                    let before: Vec<u64> =
+                                        self.windows.keys().copied().collect();
+                                    self.windows =
+                                        wins.into_iter().map(|w| (w.id, w)).collect();
+                                    for old in before {
+                                        if !self.windows.contains_key(&old) {
+                                            self.history.forget(old);
+                                            let acts = self
+                                                .sm
+                                                .handle(Event::GameClosed, Instant::now());
+                                            self.apply(acts);
+                                            if let Some(niri) = &self.niri {
+                                                if let Some(target) =
+                                                    self.history.refocus_target(old)
+                                                {
+                                                    let _ = niri.focus_window(target);
+                                                }
                                             }
                                         }
                                     }
                                 }
+                                NiriEvent::WorkspacesChanged(ws) => {
+                                    self.workspaces =
+                                        ws.into_iter().map(|w| (w.id, w)).collect();
+                                }
+                                NiriEvent::WindowFocusChanged(id) => self.on_focus(id),
+                                NiriEvent::WindowClosed(id) => {
+                                    self.windows.remove(&id);
+                                    self.history.forget(id);
+                                }
+                                NiriEvent::Other(_) => {}
                             }
-                            NiriEvent::WorkspacesChanged(ws) => {
-                                self.workspaces =
-                                    ws.into_iter().map(|w| (w.id, w)).collect();
-                            }
-                            NiriEvent::WindowFocusChanged(id) => self.on_focus(id),
-                            NiriEvent::WindowClosed(id) => {
-                                self.windows.remove(&id);
-                                self.history.forget(id);
-                            }
-                            NiriEvent::Other(_) => {}
                         }
+                        // The line is consumed only once complete:
+                        // the socket has a 200 ms read timeout
+                        // (niri::event_stream), and a timeout error
+                        // can leave a partial line in the buffer —
+                        // clearing it there would corrupt the next
+                        // event. Clear here, after a full line was
+                        // processed.
+                        line.clear();
+                        let acts = self.sm.tick(Instant::now());
+                        self.apply(acts);
                     }
-                    // The line is consumed only once complete:
-                    // the socket has a 200 ms read timeout
-                    // (niri::event_stream), and a timeout error
-                    // can leave a partial line in the buffer —
-                    // clearing it there would corrupt the next
-                    // event. Clear here, after a full line was
-                    // processed.
-                    line.clear();
-                    let acts = self.sm.tick(Instant::now());
-                    self.apply(acts);
-                }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut =>
-                {
-                    // Read timeout: the periodic tick (store
-                    // reload, re-resolve requests, toast
-                    // debounce) and the state machine's own
-                    // tick, then back to the stream. The
-                    // partial line, if any, stays buffered.
-                    self.periodic();
-                    let acts = self.sm.tick(Instant::now());
-                    self.apply(acts);
-                }
-                Err(e) => {
-                    eprintln!("tongs: niri stream error: {e}");
-                    break;
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        // Read timeout: the periodic tick (store
+                        // reload, re-resolve requests, toast
+                        // debounce) and the state machine's own
+                        // tick, then back to the stream. The
+                        // partial line, if any, stays buffered.
+                        self.periodic();
+                        let acts = self.sm.tick(Instant::now());
+                        self.apply(acts);
+                    }
+                    Err(e) => {
+                        eprintln!("tongs: niri stream error: {e}; reconnecting");
+                        stream_dead = true;
+                    }
                 }
             }
         }
@@ -3692,6 +3799,8 @@ async fn run_daemon() -> anyhow::Result<()> {
             last_focus: None,
             pending_toast: None,
             last_toasted: String::new(),
+            focused_id: None,
+            last_reconcile: Instant::now(),
         };
         core.run();
     });

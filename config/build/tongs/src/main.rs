@@ -1131,10 +1131,17 @@ fn toggle_stock_launcher(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>)
 /// synthesized keys (Return, Space, caret arrows) live here.
 /// Keysym spelling verified on device Dec 24, 2026: "BackSpace"
 /// (the launcher search test deleted exactly one character).
-fn send_key(keysym: &str) {
-    // Key labels from the model's tables are display names;
-    // wtype wants keysyms. Map the ones that differ.
-    let keysym = match keysym {
+/// Map a model key label to the X keysym name wtype wants.
+/// Labels are display names from the OSK tables; single letters
+/// and digits are already valid keysyms and pass through, but
+/// named keys and every punctuation label differ. A label that
+/// passes through unmapped and is not a keysym name makes
+/// wtype fail silently and the press delivers nothing — the
+/// own-surface matrix on Jan 1, 2027 caught exactly that for
+/// Esc and the ' / - , . keys (fixed below, with the Special
+/// layer's punctuation swept in the same pass).
+fn keysym_for(label: &str) -> &str {
+    match label {
         "Backspace" => "BackSpace",
         "Enter" => "Return",
         "Space" => "space",
@@ -1147,8 +1154,26 @@ fn send_key(keysym: &str) {
         "Del" => "Delete",
         "PageUp" => "Page_Up",
         "PageDown" => "Page_Down",
+        "Esc" => "Escape",
+        "'" => "apostrophe",
+        "/" => "slash",
+        "-" => "minus",
+        "," => "comma",
+        "." => "period",
+        "`" => "grave",
+        "=" => "equal",
+        "[" => "bracketleft",
+        "]" => "bracketright",
+        "\\" => "backslash",
+        ";" => "semicolon",
+        "<" => "less",
+        ">" => "greater",
         other => other,
-    };
+    }
+}
+
+fn send_key(keysym: &str) {
+    let keysym = keysym_for(keysym);
     let _ = std::process::Command::new("wtype")
         .args(["-k", keysym])
         .status();
@@ -5422,6 +5447,47 @@ fn run_set_refresh(hz: u32) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keysym_for_covers_every_modelled_key_label() {
+        // The labels the Jan 1, 2027 own-surface matrix caught
+        // delivering nothing (wtype rejects a non-keysym name
+        // and the press is silently dropped).
+        assert_eq!(keysym_for("Esc"), "Escape");
+        assert_eq!(keysym_for("'"), "apostrophe");
+        assert_eq!(keysym_for("/"), "slash");
+        assert_eq!(keysym_for("-"), "minus");
+        assert_eq!(keysym_for(","), "comma");
+        assert_eq!(keysym_for("."), "period");
+        assert_eq!(keysym_for("`"), "grave");
+        assert_eq!(keysym_for("="), "equal");
+        assert_eq!(keysym_for("["), "bracketleft");
+        assert_eq!(keysym_for("]"), "bracketright");
+        assert_eq!(keysym_for("\\"), "backslash");
+        assert_eq!(keysym_for(";"), "semicolon");
+        assert_eq!(keysym_for("<"), "less");
+        assert_eq!(keysym_for(">"), "greater");
+        // Sweep: no Code/Mod label in any modelled grid may
+        // pass through as a bare punctuation character (never
+        // a keysym name) or as an empty string.
+        use tongs::osk::{KeyKind, EMOJI, LANDSCAPE, SPECIAL};
+        for grid in [LANDSCAPE, SPECIAL, EMOJI] {
+            for row in grid {
+                for kd in *row {
+                    if matches!(kd.kind, KeyKind::Code | KeyKind::Mod) {
+                        let ks = keysym_for(kd.label);
+                        assert!(!ks.is_empty(), "empty keysym for {}", kd.label);
+                        assert!(
+                            ks.chars().count() > 1
+                                || ks.chars().next().is_some_and(|c| c.is_alphanumeric()),
+                            "label {} passes through as non-keysym {ks}",
+                            kd.label
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn switch_target_app_prefers_live_focus_then_resolution() {

@@ -85,6 +85,13 @@ profile = "niello-game"
 [apps."org.blueak.iron"]
 profile = "niello-keys"
 
+[profiles."niello-hearth"]
+class = "tuned"
+label = "Hearth"
+
+[apps."org.blueak.hearth"]
+profile = "niello-hearth"
+
 [apps."gamescope"]
 force_game = true
 profile = "niello-game"

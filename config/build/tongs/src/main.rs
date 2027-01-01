@@ -910,7 +910,8 @@ fn osk_set_src(
     } else {
         if own_surface {
             OSK_SHOWN.store(false, Ordering::Relaxed);
-            tongs::oskown::send_state("state shown=0");
+            // The ticker's state sync sends shown=0 (it is
+            // the only sender; see the sync block).
         } else {
             set_osk(false);
         }
@@ -3865,10 +3866,18 @@ async fn run_daemon() -> anyhow::Result<()> {
             // only (the ticker's 20 ms cadence bounds the
             // latency of a highlight move).
             {
+                // The ticker is the ONLY state sender (the
+                // hide path in osk_set used to send shown=0
+                // directly, which desynced this dedup: the
+                // next show's line compared equal to the
+                // stale last-sent line and was swallowed —
+                // device-caught Dec 31, 2026).
                 let line = match tick_shared.lock() {
-                    Ok(sh) if sh.osk_own_surface && sh.osk.shown => {
-                        Some(osk_surface_state(&sh))
-                    }
+                    Ok(sh) if sh.osk_own_surface => Some(if sh.osk.shown {
+                        osk_surface_state(&sh)
+                    } else {
+                        "state shown=0".to_string()
+                    }),
                     _ => None,
                 };
                 if let Some(line) = line {

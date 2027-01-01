@@ -1051,14 +1051,17 @@ fn toggle_hearth(shared: &Arc<Mutex<Shared>>, _signal: &Arc<ReconSignal>) {
             }
         }
         None => {
-            let spawned = std::process::Command::new("systemd-run")
-                .args(["--user", "--scope", "--unit=hearth", "hearth"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+            // Detached spawn, never waited on: a
+            // `systemd-run --scope` + status() couples this
+            // call to the app's whole lifetime (and to the
+            // caller's session), and the first device run
+            // failed exactly there — the scope started, the
+            // wait reported failure, and the fallback opened
+            // the stock launcher over a running Hearth
+            // (Dec 31, 2026). spawn_detached is the library
+            // launch's own idiom.
+            let spawned =
+                tongs::library::spawn_detached(&["hearth".to_string()], None).is_ok();
             if !spawned {
                 eprintln!("tongs: guide tap: hearth spawn failed; stock launcher fallback");
                 toggle_stock_launcher(shared, _signal);

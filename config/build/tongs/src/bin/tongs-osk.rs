@@ -123,7 +123,8 @@ fn grid_for(layer: &str) -> &'static [&'static [KeyDef]] {
 }
 
 // ---------- tiny 5x7 font ----------
-// Rows are 5-bit patterns, MSB = leftmost pixel. Glyphs for
+// Rows are 5-bit patterns, LSB = leftmost pixel (bit 0 is
+// the leftmost column; char_at tests 0x01 << col). Glyphs for
 // A-Z, 0-9 and common punctuation; anything else renders as
 // an outline box (see draw_char).
 
@@ -237,7 +238,7 @@ impl Fb {
         let g = glyph(c.to_ascii_uppercase());
         for (row, bits) in g.iter().enumerate() {
             for col in 0..5 {
-                if bits & (0x10 >> col) != 0 {
+                if bits & (0x01 << col) != 0 {
                     self.rect(
                         x + col as i32 * scale,
                         y + row as i32 * scale,
@@ -840,5 +841,65 @@ fn main() {
         }
         let _ = queue.dispatch_pending(&mut app);
         let _ = queue.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lit(fb: &Fb, x: i32, y: i32) -> bool {
+        let off = ((y * fb.w + x) * 4) as usize;
+        fb.pixels[off + 2] != 0
+    }
+
+    fn render_text(s: &str) -> Fb {
+        let mut fb = Fb {
+            pixels: vec![0u8; (64 * 9 * 4) as usize],
+            w: 64,
+            h: 9,
+        };
+        fb.text(0, 0, s, 1, 0xFFFFFFFF);
+        fb
+    }
+
+    /// Regression (Jan 1, 2027): the glyph table is authored
+    /// LSB = leftmost pixel, but char_at read it MSB =
+    /// leftmost, so every label on the live surface was
+    /// mirror-imaged ("the text is backwards on the keys").
+    /// These assertions pin the orientation of asymmetric
+    /// glyphs so the bit order cannot silently flip again.
+    #[test]
+    fn glyphs_render_unmirrored() {
+        // 'L': stem down the LEFT edge, foot along the bottom.
+        let fb = render_text("L");
+        assert!(lit(&fb, 0, 0), "L stem must be at the left edge");
+        assert!(!lit(&fb, 4, 0), "L top row must be empty at the right");
+        assert!(lit(&fb, 4, 6), "L foot must reach the right at the bottom");
+        // 'E': spine on the LEFT.
+        let fb = render_text("E");
+        assert!(lit(&fb, 0, 1), "E spine must be at the left edge");
+        assert!(!lit(&fb, 4, 1), "E upper arm must not reach the right");
+        // 'C': opens to the RIGHT (middle rows lit only at left).
+        let fb = render_text("C");
+        assert!(lit(&fb, 0, 2), "C middle must be lit at the left");
+        assert!(!lit(&fb, 4, 2), "C middle must be open at the right");
+        // '/': rises to the RIGHT — top-right and bottom-left lit.
+        let fb = render_text("/");
+        assert!(lit(&fb, 4, 0), "/ must reach the top right");
+        assert!(lit(&fb, 0, 6), "/ must start at the bottom left");
+        assert!(!lit(&fb, 0, 0), "/ top left must be empty");
+    }
+
+    #[test]
+    fn text_advances_left_to_right() {
+        // "LE": L occupies x 0..5, E starts at x = 6 with its
+        // top bar; E's second row is lit only at its left edge.
+        let fb = render_text("LE");
+        assert!(lit(&fb, 0, 0), "first glyph is L, stem at x=0");
+        assert!(lit(&fb, 6, 0), "second glyph is E, top bar at x=6");
+        assert!(lit(&fb, 10, 0), "E top bar spans to x=10");
+        assert!(!lit(&fb, 10, 1), "E second row right side empty");
+        assert!(lit(&fb, 6, 1), "E second row lit at its left edge");
     }
 }

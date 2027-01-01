@@ -14,6 +14,8 @@ pub mod osk;
 pub mod perf;
 pub mod pin;
 pub mod pointerdr;
+pub mod oskown;
+pub mod predict;
 pub mod profile;
 pub mod resolve;
 pub mod scroll;

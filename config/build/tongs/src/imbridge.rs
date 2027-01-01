@@ -44,6 +44,13 @@ pub enum ImFocusEvent {
     /// The text input went away (blur, focus moved to non-text
     /// UI, field destroyed).
     Deactivated,
+    /// The active field's content purpose changed (applied at
+    /// Done, sent before the Activated of the same batch):
+    /// `password` is true for password/PIN purposes. The OSK
+    /// still shows for those fields — Steam does, and they
+    /// need it most — but prediction is suppressed and
+    /// nothing is learned from them (replication spec 3.8).
+    Purpose { password: bool },
 }
 
 /// Pure ownership/decision state for auto-show. The daemon keeps
@@ -198,6 +205,10 @@ struct ImState {
     applied: bool,
     /// State requested by Activate/Deactivate, applied at Done.
     pending: Option<bool>,
+    /// Last purpose applied at Done (true = password-class).
+    applied_password: bool,
+    /// Purpose requested by ContentType, applied at Done.
+    pending_password: Option<bool>,
     /// The compositor replaced us with another input method
     /// (the `unavailable` event): stop, don't fight for the seat.
     unavailable: bool,
@@ -205,6 +216,12 @@ struct ImState {
 
 impl ImState {
     fn done(&mut self) {
+        if let Some(pw) = self.pending_password.take() {
+            if pw != self.applied_password {
+                self.applied_password = pw;
+                let _ = self.tx.send(ImFocusEvent::Purpose { password: pw });
+            }
+        }
         if let Some(p) = self.pending.take() {
             if p != self.applied {
                 self.applied = p;
@@ -217,6 +234,21 @@ impl ImState {
             }
         }
     }
+}
+
+/// Is this content purpose a password-class one (password or
+/// PIN)? Unknown future values are treated as non-password.
+fn is_password_purpose(
+    purpose: wayland_client::WEnum<
+        wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose,
+    >,
+) -> bool {
+    use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
+    matches!(
+        purpose,
+        wayland_client::WEnum::Value(ContentPurpose::Password)
+            | wayland_client::WEnum::Value(ContentPurpose::Pin)
+    )
 }
 
 impl Dispatch<ZwpInputMethodV2, ()> for ImState {
@@ -232,6 +264,9 @@ impl Dispatch<ZwpInputMethodV2, ()> for ImState {
         match event {
             Event::Activate => state.pending = Some(true),
             Event::Deactivate => state.pending = Some(false),
+            Event::ContentType { purpose, .. } => {
+                state.pending_password = Some(is_password_purpose(purpose));
+            }
             Event::Done { .. } => state.done(),
             Event::Unavailable => {
                 eprintln!(
@@ -303,6 +338,8 @@ fn run_session(tx: &Sender<ImFocusEvent>) -> SessionEnd {
         tx: tx.clone(),
         applied: false,
         pending: None,
+        applied_password: false,
+        pending_password: None,
         unavailable: false,
     };
     eprintln!("tongs: imbridge: input method bound; watching text focus");
@@ -485,6 +522,8 @@ mod tests {
             tx,
             applied: false,
             pending: None,
+            applied_password: false,
+            pending_password: None,
             unavailable: false,
         };
         // Activate then Deactivate before Done: net nothing.

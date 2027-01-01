@@ -153,8 +153,13 @@ pub enum KeyKind {
     NextLayer,
     /// Switches back to the letters layer ("Abc").
     BackLayer,
-    /// A layout key (Emoji): leaves the modelled layers.
+    /// A layout key (Emoji): leaves the modelled layers on
+    /// wvkbd; on the own surface it opens the modelled Emoji
+    /// layer (see OskState.own_surface).
     Layout,
+    /// A text-commit key (an emoji cell): pressing it types
+    /// its label as text. Own surface only.
+    Text,
     /// Inert spacer: occupies width, never pressable, skipped by
     /// stepping.
     Pad,
@@ -233,11 +238,42 @@ pub const SPECIAL: &[&[KeyDef]] = &[
     ],
 ];
 
+/// Layer 3, the modelled emoji layer (replication spec 3.9).
+/// Only the Phase 3 own surface renders it; on wvkbd the
+/// Emoji key still leaves the modelled set. Emoji cells are
+/// KeyKind::Text: pressing one types the label as text.
+pub const EMOJI: &[&[KeyDef]] = &[
+    &[
+        k("😀", 4, KeyKind::Text), k("😂", 4, KeyKind::Text),
+        k("🙂", 4, KeyKind::Text), k("😉", 4, KeyKind::Text),
+        k("😍", 4, KeyKind::Text), k("🤔", 4, KeyKind::Text),
+        k("😴", 4, KeyKind::Text), k("😎", 4, KeyKind::Text),
+        k("🥳", 4, KeyKind::Text), k("😢", 4, KeyKind::Text),
+        k("😡", 4, KeyKind::Text), k("🤯", 4, KeyKind::Text),
+    ],
+    &[
+        k("👍", 4, KeyKind::Text), k("👎", 4, KeyKind::Text),
+        k("👏", 4, KeyKind::Text), k("🙏", 4, KeyKind::Text),
+        k("🔥", 4, KeyKind::Text), k("❤️", 4, KeyKind::Text),
+        k("🎉", 4, KeyKind::Text), k("🚀", 4, KeyKind::Text),
+        k("⭐", 4, KeyKind::Text), k("✅", 4, KeyKind::Text),
+        k("❌", 4, KeyKind::Text), k("⚠️", 4, KeyKind::Text),
+    ],
+    &[
+        k("Abc", 6, KeyKind::BackLayer),
+        code("Space", 24),
+        code("Backspace", 6),
+        code("Enter", 6),
+    ],
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layer {
     #[default]
     Landscape,
     Special,
+    /// The modelled emoji layer (own surface only).
+    Emoji,
     /// A wvkbd layer the model does not know (emoji, compose):
     /// step mode suspends until the next show (spec 6.7.7).
     Unmodelled,
@@ -248,6 +284,7 @@ impl Layer {
         match self {
             Layer::Landscape => Some(LANDSCAPE),
             Layer::Special => Some(SPECIAL),
+            Layer::Emoji => Some(EMOJI),
             Layer::Unmodelled => None,
         }
     }
@@ -259,6 +296,41 @@ pub enum Dir {
     Down,
     Left,
     Right,
+}
+
+/// An open long-press alternates popup: the option labels
+/// (the base character first) and the selected index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AltPopup {
+    pub options: Vec<&'static str>,
+    pub index: usize,
+}
+
+/// Long-press delay before the alternates popup opens.
+pub const ALT_POPUP_DELAY: Duration = Duration::from_millis(400);
+
+/// Long-press alternates for a key label (replication spec
+/// 3.9): accented forms for the vowels and common letter
+/// variants, in popup order after the base character.
+pub fn alternates_for(label: &str) -> Option<&'static [&'static str]> {
+    Some(match label {
+        "a" => &["à", "á", "â", "ä", "ã", "å", "æ"],
+        "e" => &["è", "é", "ê", "ë"],
+        "i" => &["ì", "í", "î", "ï"],
+        "o" => &["ò", "ó", "ô", "ö", "õ", "ø", "œ"],
+        "u" => &["ù", "ú", "û", "ü"],
+        "y" => &["ý", "ÿ"],
+        "n" => &["ñ"],
+        "c" => &["ç"],
+        "s" => &["ß", "ś"],
+        "z" => &["ź", "ż"],
+        "l" => &["ł"],
+        "-" => &["–", "—", "•"],
+        "." => &["…"],
+        "?" => &["¿"],
+        "!" => &["¡"],
+        _ => return None,
+    })
 }
 
 /// The OSK's rectangle in output logical coordinates.
@@ -301,6 +373,15 @@ pub enum Effect {
     /// Show a short OSD toast (the daemon routes it to
     /// Noctalia's osd-show, the focus-flip path).
     Osd(&'static str),
+    /// Type a string of text (the daemon routes it to
+    /// `ydotool type`): emoji and other commits the keysym
+    /// path cannot express. Own-surface mode only.
+    CommitText(String),
+    /// A word the user just completed (space/enter) or picked
+    /// from the candidate bar: the daemon may learn it into
+    /// the local prediction history. The daemon MUST drop
+    /// this in password-purpose fields (spec 3.8).
+    LearnWord(String),
 }
 
 fn row_total(row: &[KeyDef]) -> u32 {
@@ -454,6 +535,30 @@ pub struct OskState {
     /// When LT last fired a one-shot Shift, for the Caps
     /// double-tap window.
     last_shift_press: Option<Instant>,
+    /// True while the Phase 3 own surface is the live
+    /// keyboard (set by the daemon at show time from the
+    /// [osk] own_surface setting). Changes what a press
+    /// emits: keys and text directly instead of a click into
+    /// wvkbd, and the Emoji key opens the modelled Emoji
+    /// layer instead of suspending step mode.
+    own_surface: bool,
+    /// One-shot Shift armed on the own surface (the Shift
+    /// cell or LT): the next letter key commits uppercase
+    /// and disarms. wvkbd mode uses wvkbd's native latch and
+    /// never reads this.
+    shift_armed: bool,
+    /// The word currently being typed through the OSK
+    /// (Phase 4 prediction): accumulated from the model's
+    /// own committed keys, cleared at word boundaries. The
+    /// daemon reads it to compute candidates and MUST NOT
+    /// learn from it in password-purpose fields.
+    current_word: String,
+    /// Long-press alternates popup (own surface): the open
+    /// popup's options (base character first) and selection.
+    alt_popup: Option<AltPopup>,
+    /// When RT last pressed a cell that has alternates, and
+    /// which cell — tick() opens the popup at ALT_POPUP_DELAY.
+    rt_held: Option<(Instant, (usize, usize))>,
     /// Logical size of the output the OSK sits on, captured at
     /// show time. (It bounded the model's free-pointer
     /// integration until that was withdrawn; retained as
@@ -600,6 +705,149 @@ impl OskState {
     /// at show time from this.
     pub fn pointer_source(&self) -> PointerSource {
         self.pointer_source
+    }
+
+    /// Set by the daemon at show time: the Phase 3 own
+    /// surface is the live keyboard (see the field).
+    pub fn set_own_surface(&mut self, own: bool) {
+        self.own_surface = own;
+    }
+
+    /// The current OSK rectangle, if shown (daemon surface
+    /// sync and coordinate conversion).
+    pub fn rect(&self) -> Option<Rect> {
+        self.rect
+    }
+
+    /// Replace the OSK rectangle mid-show (the Move dock
+    /// toggle): the tracked pointer keeps its position and
+    /// the highlight is re-derived in the new rectangle.
+    pub fn update_rect(&mut self, rect: Rect) {
+        self.rect = Some(rect);
+        if let Some(p) = self.pointer {
+            if let Some(c) = self.key_at(p) {
+                self.cell = c;
+            }
+        }
+    }
+
+    pub fn own_surface(&self) -> bool {
+        self.own_surface
+    }
+
+    /// Whether the model's one-shot shift is armed (own
+    /// surface rendering).
+    pub fn shift_armed(&self) -> bool {
+        self.shift_armed
+    }
+
+    /// The word being typed (prediction; see the field).
+    pub fn current_word(&self) -> &str {
+        &self.current_word
+    }
+
+    /// The open alternates popup, if any (surface rendering
+    /// and daemon sync).
+    pub fn alt_popup(&self) -> Option<&AltPopup> {
+        self.alt_popup.as_ref()
+    }
+
+    /// The own surface reports the pointer over a key
+    /// (Phase 3): exact inside the rectangle, so the
+    /// highlight follows immediately — no dwell, no drift
+    /// (this is the source that retires dead reckoning).
+    pub fn pointer_surface(&mut self, pos: (f64, f64), now: Instant) {
+        self.set_pointer(pos, PointerSource::Surface, now);
+        if self.step_active && self.focus == OskFocus::Keyboard {
+            if let Some(c) = self.key_at(pos) {
+                self.cell = c;
+                self.follow_candidate = None;
+            }
+        }
+    }
+
+    /// A tap on the own surface (touch or its pointer
+    /// button): the tap IS a key press at that position.
+    pub fn surface_tap(&mut self, pos: (f64, f64), now: Instant) -> Vec<Effect> {
+        if !self.shown {
+            return Vec::new();
+        }
+        self.pointer_surface(pos, now);
+        if !self.step_active || self.layer.grid().is_none() {
+            return Vec::new();
+        }
+        self.focus = OskFocus::Keyboard;
+        self.press_cell(false)
+    }
+
+    /// RT pressed (daemon edge): if the highlighted cell has
+    /// long-press alternates, start the popup timer. The
+    /// press itself already committed via confirm_press —
+    /// Steam types the base character immediately and the
+    /// popup only upgrades it.
+    pub fn rt_pressed(&mut self, now: Instant) {
+        if !self.own_surface || !self.step_active {
+            return;
+        }
+        if let Some(grid) = self.layer.grid() {
+            let kd = grid[self.cell.0][self.cell.1];
+            if kd.kind == KeyKind::Code && alternates_for(kd.label).is_some() {
+                self.rt_held = Some((now, self.cell));
+            }
+        }
+    }
+
+    /// RT released: with the alternates popup open, commit
+    /// the selection (an alternate replaces the base
+    /// character typed at press: one Backspace, then the
+    /// text). Without a popup, just disarm the timer.
+    pub fn rt_released(&mut self, _now: Instant) -> Vec<Effect> {
+        self.rt_held = None;
+        let Some(popup) = self.alt_popup.take() else {
+            return Vec::new();
+        };
+        if popup.index == 0 {
+            return Vec::new();
+        }
+        vec![
+            Effect::Key("Backspace"),
+            Effect::CommitText(popup.options[popup.index].to_string()),
+        ]
+    }
+
+    /// Close the alternates popup without committing.
+    /// Returns true when a popup was open (the daemon's
+    /// B-dismiss consumes the press for this first).
+    pub fn close_popup(&mut self) -> bool {
+        self.rt_held = None;
+        self.alt_popup.take().is_some()
+    }
+
+    /// Pick an alternates-popup option by index (a touch
+    /// tap on the popup strip): commits exactly like an RT
+    /// release on that selection.
+    pub fn popup_pick(&mut self, index: usize) -> Vec<Effect> {
+        if let Some(popup) = &mut self.alt_popup {
+            if index < popup.options.len() {
+                popup.index = index;
+            }
+        }
+        self.rt_released(Instant::now())
+    }
+
+    /// Accept a prediction candidate (Phase 4): erase the
+    /// current word, type the candidate plus a space, and
+    /// offer the candidate to the learner. The daemon MUST
+    /// NOT call this in password-purpose fields.
+    pub fn accept_candidate(&mut self, cand: &str) -> Vec<Effect> {
+        let mut out: Vec<Effect> = Vec::new();
+        for _ in 0..self.current_word.chars().count() {
+            out.push(Effect::Key("Backspace"));
+        }
+        self.current_word.clear();
+        out.push(Effect::CommitText(format!("{cand} ")));
+        out.push(Effect::LearnWord(cand.to_string()));
+        out
     }
 
     /// Is `pos` over the OSK rectangle? (The boundary belongs
@@ -823,6 +1071,10 @@ impl OskState {
         // The Caps double-tap window does not survive a hide;
         // the latch itself does (it mirrors the seat's state).
         self.last_shift_press = None;
+        self.shift_armed = false;
+        self.current_word.clear();
+        self.alt_popup = None;
+        self.rt_held = None;
     }
 
     /// Rising-edge gate for the single-shot actions (confirm,
@@ -865,6 +1117,22 @@ impl OskState {
     /// never interact: left/right inputs follow the horizontal
     /// rule, up/down inputs the vertical one.
     fn do_step(&mut self, dir: Dir) -> Vec<Effect> {
+        // Alternates popup open: Left/Right move the popup
+        // selection (wrapping); Up/Down are swallowed. The
+        // grid highlight does not move under the popup.
+        if let Some(popup) = &mut self.alt_popup {
+            match dir {
+                Dir::Left => {
+                    popup.index =
+                        (popup.index + popup.options.len() - 1) % popup.options.len();
+                }
+                Dir::Right => {
+                    popup.index = (popup.index + 1) % popup.options.len();
+                }
+                _ => {}
+            }
+            return Vec::new();
+        }
         let Some(grid) = self.layer.grid() else {
             return Vec::new();
         };
@@ -1010,6 +1278,28 @@ impl OskState {
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.step_active {
+            // Long-press alternates (own surface): RT held on
+            // a cell with alternates past ALT_POPUP_DELAY
+            // opens the popup; the daemon re-renders the
+            // surface from alt_popup() on its sync cadence.
+            if self.alt_popup.is_none() {
+                if let Some((since, cell)) = self.rt_held {
+                    if now.duration_since(since) >= ALT_POPUP_DELAY
+                        && cell == self.cell
+                    {
+                        if let Some(grid) = self.layer.grid() {
+                            let kd = grid[cell.0][cell.1];
+                            if let Some(alts) = alternates_for(kd.label) {
+                                let mut options = vec![kd.label];
+                                options.extend_from_slice(alts);
+                                self.alt_popup =
+                                    Some(AltPopup { options, index: 0 });
+                            }
+                        }
+                        self.rt_held = None;
+                    }
+                }
+            }
             // Pointer-follow dwell: a candidate the pointer is
             // resting near a key border of is promoted once it
             // has dwelled FOLLOW_DWELL, even if no further
@@ -1110,7 +1400,73 @@ impl OskState {
         };
         let kd = grid[self.cell.0][self.cell.1];
         let mut out = if hop { self.current_hop() } else { Vec::new() };
-        out.push(Effect::Click);
+        if self.own_surface {
+            // The own surface IS the keyboard: a press commits
+            // the key directly (keysym via wtype, text via
+            // ydotool type), never a click into another
+            // surface. Layer keys emit nothing — the daemon
+            // re-renders the surface from model state. The
+            // Shift cell arms the model's one-shot shift
+            // (wvkbd's native latch does this job in the
+            // wvkbd path); an armed shift uppercases one
+            // letter key, Caps uppercases until unlatched.
+            match kd.kind {
+                KeyKind::Text => {
+                    out.push(Effect::CommitText(kd.label.to_string()));
+                }
+                KeyKind::Shift => {
+                    self.shift_armed = true;
+                }
+                KeyKind::Code | KeyKind::Mod => {
+                    let label = kd.label;
+                    if kd.kind == KeyKind::Code
+                        && label.chars().count() == 1
+                        && label.chars().next().is_some_and(|c| c.is_alphabetic())
+                        && (self.shift_armed || self.caps_latched)
+                    {
+                        // Shifted letter: commit the uppercase
+                        // form as text (the keysym path would
+                        // need the seat's shift state, which
+                        // the model, not wvkbd, owns here).
+                        out.push(Effect::CommitText(label.to_uppercase()));
+                        self.shift_armed = false;
+                    } else {
+                        if kd.kind == KeyKind::Code {
+                            self.shift_armed = false;
+                        }
+                        out.push(Effect::Key(label));
+                    }
+                }
+                _ => {}
+            }
+        } else {
+            out.push(Effect::Click);
+        }
+        // Word tracking for the prediction bar (Phase 4):
+        // follow the model's own committed keys. Digits and
+        // apostrophes continue a word; Space/Enter complete
+        // it (and offer it to the daemon's learner);
+        // Backspace trims it; other punctuation ends it.
+        if kd.kind == KeyKind::Code {
+            if kd.label == "Space" || kd.label == "Enter" {
+                if self.current_word.chars().count() >= 2 {
+                    out.push(Effect::LearnWord(std::mem::take(
+                        &mut self.current_word,
+                    )));
+                } else {
+                    self.current_word.clear();
+                }
+            } else if kd.label == "Backspace" {
+                self.current_word.pop();
+            } else if kd.label.chars().count() == 1 {
+                let c = kd.label.chars().next().unwrap();
+                if c.is_alphanumeric() || c == '\'' {
+                    self.current_word.push(c);
+                } else {
+                    self.current_word.clear();
+                }
+            }
+        }
         match kd.kind {
             KeyKind::NextLayer => {
                 // From the letters layer this is the modelled
@@ -1120,6 +1476,13 @@ impl OskState {
                 let clicked_frac = centre_frac(grid[self.cell.0], self.cell.1);
                 if self.layer == Layer::Landscape {
                     self.switch_layer(Layer::Special, clicked_frac);
+                    self.land_after_layer_switch(hop, &mut out);
+                } else if self.own_surface && self.layer == Layer::Special {
+                    // The own surface has exactly three
+                    // modelled layers; Special's NextLayer
+                    // cycles to Emoji instead of leaving the
+                    // modelled set.
+                    self.switch_layer(Layer::Emoji, clicked_frac);
                     self.land_after_layer_switch(hop, &mut out);
                 } else {
                     self.layer = Layer::Unmodelled;
@@ -1132,8 +1495,15 @@ impl OskState {
                 self.land_after_layer_switch(hop, &mut out);
             }
             KeyKind::Layout => {
-                self.layer = Layer::Unmodelled;
-                self.step_active = false;
+                if self.own_surface {
+                    let clicked_frac =
+                        centre_frac(grid[self.cell.0], self.cell.1);
+                    self.switch_layer(Layer::Emoji, clicked_frac);
+                    self.land_after_layer_switch(hop, &mut out);
+                } else {
+                    self.layer = Layer::Unmodelled;
+                    self.step_active = false;
+                }
             }
             _ => {}
         }
@@ -1299,6 +1669,13 @@ impl OskState {
             }
         }
         self.last_shift_press = Some(now);
+        if self.own_surface {
+            // No wvkbd latch to side-trip to: arm the model's
+            // one-shot shift; the surface renders it and the
+            // next letter press commits uppercase.
+            self.shift_armed = true;
+            return Vec::new();
+        }
         let Some(grid) = self.layer.grid() else {
             return Vec::new();
         };
@@ -1338,8 +1715,21 @@ impl OskState {
         let want = match self.layer {
             Layer::Landscape => KeyKind::NextLayer,
             Layer::Special => KeyKind::BackLayer,
+            Layer::Emoji => KeyKind::BackLayer,
             Layer::Unmodelled => return Vec::new(),
         };
+        if self.own_surface {
+            // No wvkbd layer key to click: switch the model
+            // directly; the daemon re-renders the surface.
+            let dest = if want == KeyKind::NextLayer {
+                Layer::Special
+            } else {
+                Layer::Landscape
+            };
+            let frac = centre_frac(grid[self.cell.0], self.cell.1);
+            self.switch_layer(dest, frac);
+            return Vec::new();
+        }
         let mut target = None;
         for (r, row) in grid.iter().enumerate() {
             for (i, kd) in row.iter().enumerate() {
@@ -2287,5 +2677,141 @@ mod tests {
         assert!(st.toggle_dock());
         st.on_hide();
         assert!(st.dock_top());
+    }
+
+    #[test]
+    fn own_surface_presses_commit_keys_not_clicks() {
+        let mut st = shown_state();
+        st.set_own_surface(true);
+        // Cell starts on Space (a Code key): a press commits
+        // the key directly, no vpointer click.
+        st.pointer_surface((640.0, 700.0), Instant::now());
+        let fx = st.confirm_press();
+        assert!(fx.contains(&Effect::Key("Space")), "fx={fx:?}");
+        assert!(!fx.contains(&Effect::Click), "fx={fx:?}");
+    }
+
+    #[test]
+    fn own_surface_emoji_layer_types_text() {
+        let mut st = shown_state();
+        st.set_own_surface(true);
+        // The Emoji key lives on Special; walk there via the
+        // model's layer key, then press Emoji.
+        let fx = st.layer_key();
+        assert!(fx.is_empty());
+        assert_eq!(st.layer(), Layer::Special);
+        // Find and step to the Emoji cell, then tap it via
+        // the surface path.
+        let grid = Layer::Special.grid().unwrap();
+        let (er, ei) = grid
+            .iter()
+            .enumerate()
+            .find_map(|(r, row)| {
+                row.iter()
+                    .position(|kd| kd.kind == KeyKind::Layout)
+                    .map(|i| (r, i))
+            })
+            .unwrap();
+        let rect = Rect { x: 0.0, y: 588.0, w: 1280.0, h: 132.0 };
+        let centre = |r: usize, i: usize| {
+            let row = grid[r];
+            let total: u32 = row.iter().map(|kd| kd.width).sum();
+            let off: u32 = row.iter().take(i).map(|kd| kd.width).sum();
+            let frac = (off as f64 + row[i].width as f64 / 2.0) / total as f64;
+            (
+                rect.x + frac * rect.w,
+                rect.y + (r as f64 + 0.5) * rect.h / grid.len() as f64,
+            )
+        };
+        let fx = st.surface_tap(centre(er, ei), Instant::now());
+        assert!(fx.is_empty(), "fx={fx:?}");
+        assert_eq!(st.layer(), Layer::Emoji);
+        // Tap the first emoji cell: text commit, no click.
+        let fx = st.surface_tap((40.0, 610.0), Instant::now());
+        assert_eq!(fx.len(), 1);
+        match &fx[0] {
+            Effect::CommitText(t) => assert_eq!(t, "😀"),
+            other => panic!("expected CommitText, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn word_tracking_and_candidate_acceptance() {
+        let mut st = shown_state();
+        st.set_own_surface(true);
+        // Type "hel" by tapping the letters (rect rows are
+        // 33px tall at h=132 over 4 rows).
+        let tap = |st: &mut OskState, label: &str| {
+            let grid = Layer::Landscape.grid().unwrap();
+            for (r, row) in grid.iter().enumerate() {
+                if let Some(i) = row.iter().position(|kd| kd.label == label) {
+                    let total: u32 = row.iter().map(|kd| kd.width).sum();
+                    let off: u32 =
+                        row.iter().take(i).map(|kd| kd.width).sum();
+                    let frac = (off as f64 + row[i].width as f64 / 2.0)
+                        / total as f64;
+                    let pos = (
+                        frac * 1280.0,
+                        588.0 + (r as f64 + 0.5) * 33.0,
+                    );
+                    return st.surface_tap(pos, Instant::now());
+                }
+            }
+            panic!("no key {label}");
+        };
+        tap(&mut st, "h");
+        tap(&mut st, "e");
+        tap(&mut st, "l");
+        assert_eq!(st.current_word(), "hel");
+        // Accepting "hello": 3 backspaces, the text, the learn.
+        let fx = st.accept_candidate("hello");
+        assert_eq!(fx.len(), 5);
+        assert_eq!(fx[3], Effect::CommitText("hello ".to_string()));
+        assert_eq!(fx[4], Effect::LearnWord("hello".to_string()));
+        assert_eq!(st.current_word(), "");
+        // Typing a word then Space offers it to the learner.
+        tap(&mut st, "h");
+        tap(&mut st, "i");
+        let fx = tap(&mut st, "Space");
+        assert!(fx.contains(&Effect::LearnWord("hi".to_string())));
+    }
+
+    #[test]
+    fn long_press_opens_alternates_and_release_commits() {
+        let mut st = shown_state();
+        st.set_own_surface(true);
+        // Step to "a" (row 1) via taps is noisy; drive the
+        // cell directly through the surface hover instead:
+        // "a" is the first letter of row 1 (units 8..12 of
+        // 52, so x ~246 on the 1280-wide rect).
+        let pos = (246.0, 588.0 + 1.5 * 33.0);
+        st.pointer_surface(pos, Instant::now());
+        assert_eq!(st.cell_label(), Some("a"));
+        let t = Instant::now();
+        let fx = st.confirm_press();
+        assert!(fx.contains(&Effect::Key("a")), "fx={fx:?}");
+        st.rt_pressed(t);
+        // Before the delay: no popup; release commits nothing.
+        assert!(st.alt_popup().is_none());
+        // After the delay (tick): popup open with base first.
+        let fx = st.tick(t + ALT_POPUP_DELAY + Duration::from_millis(10));
+        assert!(fx.is_empty());
+        let popup = st.alt_popup().unwrap();
+        assert_eq!(popup.options[0], "a");
+        assert_eq!(popup.index, 0);
+        // Step right twice, release: backspace + "á"
+        // (options are [a, à, á, â, ...]; index 2 is á).
+        st.do_step(Dir::Right);
+        st.do_step(Dir::Right);
+        assert_eq!(st.alt_popup().unwrap().index, 2);
+        let fx = st.rt_released(t + Duration::from_secs(1));
+        assert_eq!(
+            fx,
+            vec![
+                Effect::Key("Backspace"),
+                Effect::CommitText("á".to_string())
+            ]
+        );
+        assert!(st.alt_popup().is_none());
     }
 }

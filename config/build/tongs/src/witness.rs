@@ -309,6 +309,9 @@ struct Session {
     layer_surface: ZwlrLayerSurfaceV1,
     /// The current app-region input region; rebuilt per map.
     full_region: Option<WlRegion>,
+    /// The OSK rectangle the current map was built against
+    /// (a dock change mid-show forces a remap).
+    mapped_rect: Option<Rect>,
     mapped: bool,
 }
 
@@ -353,6 +356,7 @@ impl Session {
                 surface,
                 layer_surface,
                 full_region: None,
+                mapped_rect: None,
                 mapped: false,
             },
             state,
@@ -425,6 +429,7 @@ impl Session {
             return false;
         }
         self.full_region = Some(region);
+        self.mapped_rect = Some(rect);
         self.mapped = true;
         true
     }
@@ -437,6 +442,7 @@ impl Session {
         self.surface.commit();
         let _ = self.queue.roundtrip(state);
         self.mapped = false;
+        self.mapped_rect = None;
     }
 
     /// The capture-replay at the heart of the witness: empty
@@ -540,6 +546,20 @@ fn run(rx: Receiver<Cmd>, tx: Sender<WitnessEvent>) {
             }
         }
         if let (Some(s), Some(st)) = (&mut session, &mut state) {
+            // A rect change mid-show (the Move dock toggle)
+            // re-maps: the input region is the complement of
+            // the OSK rectangle, so a stale region would cover
+            // the wrong strip.
+            if s.mapped && s.mapped_rect.is_some() && should_map {
+                let cur = s.mapped_rect.unwrap();
+                if (cur.x - osk_rect.x).abs() > 0.5
+                    || (cur.y - osk_rect.y).abs() > 0.5
+                    || (cur.w - osk_rect.w).abs() > 0.5
+                    || (cur.h - osk_rect.h).abs() > 0.5
+                {
+                    s.unmap(st);
+                }
+            }
             if should_map && !s.mapped {
                 if !s.map(st, osk_rect, extent) {
                     eprintln!("tongs: witness: map failed; dropping session");

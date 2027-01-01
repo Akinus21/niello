@@ -632,6 +632,15 @@ fn exec_osk_effects(effects: Vec<Effect>, extent: (u32, u32)) {
                 }
             }
             Effect::Key(k) => send_key(k),
+            Effect::CommitText(text) => send_text(&text),
+            Effect::LearnWord(word) => {
+                // The caller filters this out for
+                // password-purpose fields (spec 3.8); here we
+                // just learn it into the local history.
+                let mut h = tongs::predict::History::load();
+                h.learn(&word);
+                h.save();
+            }
             Effect::Osd(text) => {
                 eprintln!("tongs: osk: osd: {text}");
                 noctalia_msg(&["osd-show", "osk", text]);
@@ -652,6 +661,144 @@ fn osk_set(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>, show: bool) {
     osk_set_src(shared, signal, show, false);
 }
 
+/// Recompute the OSK rectangle after a mid-show dock change
+/// (the Move toggle): the model adopts the new rectangle and
+/// the witness re-maps around it. The own surface re-anchors
+/// from the daemon's state sync on its own cadence.
+fn refresh_osk_rect(shared: &Arc<Mutex<Shared>>) {
+    let (height, dock_top) = match shared.lock() {
+        Ok(s) => (s.osk_height, s.osk.dock_top()),
+        Err(_) => return,
+    };
+    let (rect, extent) = match NiriClient::from_env()
+        .and_then(|n| n.outputs())
+        .ok()
+        .and_then(|o| tongs::osk::osk_rect(&o, height, dock_top))
+    {
+        Some(v) => v,
+        None => return,
+    };
+    if let Ok(mut sh) = shared.lock() {
+        sh.osk.update_rect(rect);
+        sh.osk_extent = extent;
+    }
+    tongs::witness::show(rect, extent);
+}
+
+/// Build the own-surface state line from the model (see
+/// oskown.rs for the protocol). Candidates are computed
+/// here, never for password-purpose fields (spec 3.8).
+fn osk_surface_state(sh: &Shared) -> String {
+    let osk = &sh.osk;
+    let layer = match osk.layer() {
+        tongs::osk::Layer::Landscape => "Landscape",
+        tongs::osk::Layer::Special => "Special",
+        tongs::osk::Layer::Emoji => "Emoji",
+        tongs::osk::Layer::Unmodelled => "Landscape",
+    };
+    let (row, col) = osk.cell();
+    let h = osk.rect().map(|r| r.h as u32).unwrap_or(0);
+    let cands = if sh.im_password || !osk.own_surface() {
+        String::new()
+    } else {
+        let hist = tongs::predict::History::load();
+        tongs::predict::candidates(osk.current_word(), &hist, 3).join(",")
+    };
+    let popup = match osk.alt_popup() {
+        Some(p) => format!("{}:{}", p.index, p.options.join(",")),
+        None => "-".to_string(),
+    };
+    format!(
+        "state shown={} h={} dock={} layer={} cell={},{} shift={} caps={} word={} cands={} popup={}",
+        if osk.shown { 1 } else { 0 },
+        h,
+        if osk.dock_top() { "top" } else { "bottom" },
+        layer,
+        row,
+        col,
+        if osk.shift_armed() { 1 } else { 0 },
+        if osk.caps_latched() { 1 } else { 0 },
+        osk.current_word(),
+        cands,
+        popup,
+    )
+}
+
+/// One line from the own surface: hover/tap reports in
+/// surface-local coordinates, converted to output
+/// coordinates through the model's rectangle.
+fn handle_surface_line(shared: &Arc<Mutex<Shared>>, line: &str) {
+    let mut parts = line.split_whitespace();
+    let kind = parts.next().unwrap_or("");
+    let now = Instant::now();
+    match kind {
+        "ready" => eprintln!("tongs: oskown: surface ready"),
+        "popup_pick" | "cand_pick" => {
+            let Ok(idx) = parts.next().unwrap_or("").parse::<usize>() else {
+                return;
+            };
+            let (effects, extent) = match shared.lock() {
+                Ok(mut sh) => {
+                    let fx = if kind == "popup_pick" {
+                        sh.osk.popup_pick(idx)
+                    } else if sh.im_password {
+                        Vec::new()
+                    } else {
+                        let hist = tongs::predict::History::load();
+                        let cands = tongs::predict::candidates(
+                            sh.osk.current_word(),
+                            &hist,
+                            3,
+                        );
+                        match cands.get(idx) {
+                            Some(c) => {
+                                let c = c.clone();
+                                sh.osk.accept_candidate(&c)
+                            }
+                            None => Vec::new(),
+                        }
+                    };
+                    (fx, sh.osk_extent)
+                }
+                Err(_) => return,
+            };
+            exec_osk_effects(effects, extent);
+        }
+        "hover" | "tap" => {
+            let (Ok(x), Ok(y)) = (
+                parts.next().unwrap_or("").parse::<f64>(),
+                parts.next().unwrap_or("").parse::<f64>(),
+            ) else {
+                return;
+            };
+            let (effects, extent) = match shared.lock() {
+                Ok(mut sh) => {
+                    let Some(rect) = sh.osk.rect() else {
+                        return;
+                    };
+                    let gpos = (rect.x + x, rect.y + y);
+                    let fx = if kind == "hover" {
+                        sh.osk.pointer_surface(gpos, now);
+                        Vec::new()
+                    } else {
+                        let mut fx = sh.osk.surface_tap(gpos, now);
+                        if sh.im_password {
+                            fx.retain(|e| {
+                                !matches!(e, Effect::LearnWord(_))
+                            });
+                        }
+                        fx
+                    };
+                    (fx, sh.osk_extent)
+                }
+                Err(_) => return,
+            };
+            exec_osk_effects(effects, extent);
+        }
+        _ => {}
+    }
+}
+
 /// `osk_set` with provenance: `auto` is true only for the
 /// input-method bridge's own transitions, so the tracker's
 /// ownership record (which shows a blur may hide) stays exact —
@@ -665,8 +812,21 @@ fn osk_set_src(
     if show == osk_shown() {
         return;
     }
+    let own_surface = shared
+        .lock()
+        .map(|s| s.osk_own_surface)
+        .unwrap_or(false);
     if show {
-        set_osk(true);
+        if own_surface {
+            // The own surface replaces wvkbd: the shown flag
+            // is ours to keep (set_osk only sets it when it
+            // finds a wvkbd to signal), and the surface
+            // process is spawned/connected via oskown.
+            OSK_SHOWN.store(true, Ordering::Relaxed);
+            tongs::oskown::ensure_started();
+        } else {
+            set_osk(true);
+        }
         let (height, dock_top) = shared
             .lock()
             .map(|s| (s.osk_height, s.osk.dock_top()))
@@ -692,6 +852,7 @@ fn osk_set_src(
                     }
                     _ => None,
                 };
+                sh.osk.set_own_surface(own_surface);
                 let fx = sh.osk.on_show(rect, probe_ok, output);
                 (fx, sh.osk.step_active, Some(gen))
             }
@@ -724,13 +885,18 @@ fn osk_set_src(
         // clicking, so typing is correct regardless; this
         // repair thread restores the visible resting highlight
         // once the swap has actually landed.
-        if engaged {
+        if engaged && !own_surface {
             if let Some(gen) = gen {
                 spawn_osk_hop_repair(Arc::clone(shared), gen);
             }
         }
     } else {
-        set_osk(false);
+        if own_surface {
+            OSK_SHOWN.store(false, Ordering::Relaxed);
+            tongs::oskown::send_state("state shown=0");
+        } else {
+            set_osk(false);
+        }
         tongs::witness::hide();
         if let Ok(mut sh) = shared.lock() {
             sh.osk_gen += 1;
@@ -933,8 +1099,40 @@ fn toggle_stock_launcher(shared: &Arc<Mutex<Shared>>, signal: &Arc<ReconSignal>)
 /// Keysym spelling verified on device Dec 24, 2026: "BackSpace"
 /// (the launcher search test deleted exactly one character).
 fn send_key(keysym: &str) {
+    // Key labels from the model's tables are display names;
+    // wtype wants keysyms. Map the ones that differ.
+    let keysym = match keysym {
+        "Backspace" => "BackSpace",
+        "Enter" => "Return",
+        "Space" => "space",
+        "CapsLock" => "Caps_Lock",
+        "Ctrl" => "Control_L",
+        "Alt" => "Alt_L",
+        "Super" => "Super_L",
+        "AltGr" => "ISO_Level3_Shift",
+        "Compose" => "Multi_key",
+        "Del" => "Delete",
+        "PageUp" => "Page_Up",
+        "PageDown" => "Page_Down",
+        other => other,
+    };
     let _ = std::process::Command::new("wtype")
         .args(["-k", keysym])
+        .status();
+}
+
+/// Type a string of text (emoji, alternates, candidates)
+/// through ydotool, the same daemon the pointer actuator
+/// uses. Best-effort: a missing ydotoold just drops the text.
+fn send_text(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let sock = std::env::var("YDOTOOL_SOCKET")
+        .unwrap_or_else(|_| "/tmp/.ydotool_socket".to_string());
+    let _ = std::process::Command::new("ydotool")
+        .env("YDOTOOL_SOCKET", sock)
+        .args(["type", "--", text])
         .status();
 }
 
@@ -1063,7 +1261,16 @@ fn handle_osk_event(
     let press = value >= 0.5;
     if event == "ui_osk_dismiss" {
         if press {
-            osk_set(shared, signal, false);
+            // An open alternates popup eats the first B:
+            // closing a popup must not also dismiss the
+            // keyboard under it.
+            let consumed = shared
+                .lock()
+                .map(|mut sh| sh.osk.close_popup())
+                .unwrap_or(false);
+            if !consumed {
+                osk_set(shared, signal, false);
+            }
         }
         return;
     }
@@ -1088,7 +1295,15 @@ fn handle_osk_event(
                 "ui_right" => sh.osk.stick_event(Dir::Right, value, now),
                 "ui_osk_confirm" => {
                     if sh.osk.shot_edge(Shot::Confirm, value) {
-                        sh.osk.confirm_press()
+                        let fx = sh.osk.confirm_press();
+                        // Arm the long-press alternates timer
+                        // (own surface; a no-op otherwise).
+                        sh.osk.rt_pressed(now);
+                        fx
+                    } else if !press {
+                        // Release commits an open alternates
+                        // popup's selection.
+                        sh.osk.rt_released(now)
                     } else {
                         Vec::new()
                     }
@@ -1115,6 +1330,46 @@ fn handle_osk_event(
                     }
                 }
                 "ui_osk_layer" => {
+                    // Hold detection for the Move dock toggle:
+                    // a press records the time and spawns the
+                    // checker; a release clears it. The tap
+                    // still cycles the layer via shot_edge.
+                    if press {
+                        sh.osk_layer_press = Some(now);
+                        let chk = shared.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(450));
+                            let toggled = match chk.lock() {
+                                Ok(mut sh) => {
+                                    let held = sh
+                                        .osk_layer_press
+                                        .map(|t| {
+                                            Instant::now().duration_since(t)
+                                                >= Duration::from_millis(450)
+                                        })
+                                        .unwrap_or(false);
+                                    if held {
+                                        sh.osk_layer_press = None;
+                                        Some(sh.osk.toggle_dock())
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Err(_) => None,
+                            };
+                            if let Some(top) = toggled {
+                                eprintln!(
+                                    "tongs: osk: dock -> {} (layer-key hold)",
+                                    if top { "top" } else { "bottom" }
+                                );
+                                if osk_shown() {
+                                    refresh_osk_rect(&chk);
+                                }
+                            }
+                        });
+                    } else {
+                        sh.osk_layer_press = None;
+                    }
                     if sh.osk.shot_edge(Shot::Layer, value) {
                         sh.osk.layer_key()
                     } else {
@@ -1141,6 +1396,12 @@ fn handle_osk_event(
             };
             let focus_after = sh.osk.focus();
             let flip = (focus_after != focus_before).then_some(focus_after);
+            // Password-purpose fields never teach the
+            // predictor (spec 3.8).
+            let mut fx = fx;
+            if sh.im_password {
+                fx.retain(|e| !matches!(e, Effect::LearnWord(_)));
+            }
             (fx, sh.osk_extent, flip)
         }
         Err(_) => return,
@@ -1616,6 +1877,16 @@ struct Shared {
     /// Whether auto-show is suppressed while a physical
     /// keyboard is attached ([osk] suppress_kb; default on).
     osk_suppress_kb: bool,
+    /// Whether the own keyboard surface (tongs-osk) replaces
+    /// wvkbd ([osk] own_surface; default off).
+    osk_own_surface: bool,
+    /// The focused field is a password/PIN purpose
+    /// (imbridge): prediction is suppressed and nothing is
+    /// learned while this holds.
+    im_password: bool,
+    /// When the layer key was last pressed (Move dock hold
+    /// detection in handle_osk_event).
+    osk_layer_press: Option<Instant>,
     /// Keys layer index (spec 8.8, Dec 28, 2026): 0 is the
     /// base shell profile; 1..=MAX_LAYER are the keys layers.
     /// While the mode is Shell, the reconciler holds
@@ -3343,6 +3614,9 @@ async fn run_daemon() -> anyhow::Result<()> {
         im: tongs::imbridge::ImTracker::default(),
         osk_auto_show: load_overrides().osk_auto_show(),
         osk_suppress_kb: load_overrides().osk_suppress_kb(),
+        osk_own_surface: load_overrides().osk_own_surface(),
+        im_password: false,
+        osk_layer_press: None,
         osk_gen: 0,
         layer: 0,
         game_dualsense: false,
@@ -3419,6 +3693,22 @@ async fn run_daemon() -> anyhow::Result<()> {
                 .name("tongs-im-glue".into())
                 .spawn(move || {
                     while let Ok(ev) = im_rx.recv() {
+                        // Purpose changes only update the
+                        // password flag (prediction gating);
+                        // they are not focus transitions.
+                        if let tongs::imbridge::ImFocusEvent::Purpose {
+                            password,
+                        } = ev
+                        {
+                            if let Ok(mut sh) = im_shared.lock() {
+                                sh.im_password = password;
+                            }
+                            eprintln!(
+                                "tongs: imbridge: field purpose {}",
+                                if password { "password" } else { "normal" }
+                            );
+                            continue;
+                        }
                         let action = match im_shared.lock() {
                             Ok(mut sh) => {
                                 let shell = sh.mode == Mode::Shell;
@@ -3495,6 +3785,26 @@ async fn run_daemon() -> anyhow::Result<()> {
                 }
             })
             .expect("spawn pointerdr glue thread");
+        // Own keyboard surface (Phase 3): the listener and
+        // the line consumer. Started only when the surface
+        // is enabled; shows spawn the process via oskown.
+        let own_surface = tick_shared
+            .lock()
+            .map(|s| s.osk_own_surface)
+            .unwrap_or(false);
+        if own_surface {
+            let (own_tx, own_rx) = std::sync::mpsc::channel::<String>();
+            tongs::oskown::init(own_tx);
+            let own_shared = tick_shared.clone();
+            std::thread::Builder::new()
+                .name("tongs-oskown-glue".into())
+                .spawn(move || {
+                    while let Ok(line) = own_rx.recv() {
+                        handle_surface_line(&own_shared, &line);
+                    }
+                })
+                .expect("spawn oskown glue thread");
+        }
     }
     // OSK repeat ticker (spec 6.7 amendment): drives the model's
     // hold-to-repeat timers (stick stepping at its proportional
@@ -3508,6 +3818,7 @@ async fn run_daemon() -> anyhow::Result<()> {
     // behind the keyboard.
     std::thread::spawn(move || {
         let mut last = Instant::now();
+        let mut last_surface_state = String::new();
         loop {
             std::thread::sleep(Duration::from_millis(20));
             let now = Instant::now();
@@ -3528,6 +3839,24 @@ async fn run_daemon() -> anyhow::Result<()> {
             };
             if !effects.is_empty() {
                 exec_osk_effects(effects, extent);
+            }
+            // Own-surface state sync: the surface renders
+            // exactly what this line says; send on change
+            // only (the ticker's 20 ms cadence bounds the
+            // latency of a highlight move).
+            {
+                let line = match tick_shared.lock() {
+                    Ok(sh) if sh.osk_own_surface && sh.osk.shown => {
+                        Some(osk_surface_state(&sh))
+                    }
+                    _ => None,
+                };
+                if let Some(line) = line {
+                    if line != last_surface_state {
+                        tongs::oskown::send_state(&line);
+                        last_surface_state = line;
+                    }
+                }
             }
             match scroll_out {
                 tongs::scroll::Output::Scroll(dx, dy) => {

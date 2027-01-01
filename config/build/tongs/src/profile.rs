@@ -282,6 +282,12 @@ pub struct OskSettings {
     /// `[osk] suppress_kb = false` to disable; default on.
     /// Manual summon is never suppressed.
     pub suppress_kb: Option<bool>,
+    /// Use Tongs' own layer-shell keyboard surface
+    /// (tongs-osk) instead of wvkbd. In tongs.toml as
+    /// `[osk] own_surface = true`; default off (wvkbd is
+    /// the proven surface; the own surface is opt-in until
+    /// it has Gabriel's hands-on miles).
+    pub own_surface: Option<bool>,
 }
 
 /// Hardware preferences (spec 9.1/9.4): the user's chosen
@@ -340,6 +346,7 @@ pub struct OverrideTable {
     osk_height: Option<u32>,
     osk_auto_show: Option<bool>,
     osk_suppress_kb: Option<bool>,
+    osk_own_surface: Option<bool>,
     hardware: HardwareSettings,
     perf: PerfSettings,
 }
@@ -467,6 +474,9 @@ impl OverrideTable {
                 if parsed.osk.suppress_kb.is_some() {
                     table.osk_suppress_kb = parsed.osk.suppress_kb;
                 }
+                if parsed.osk.own_surface.is_some() {
+                    table.osk_own_surface = parsed.osk.own_surface;
+                }
                 if parsed.hardware.charge_limit.is_some() {
                     table.hardware.charge_limit = parsed.hardware.charge_limit;
                 }
@@ -547,6 +557,7 @@ impl OverrideTable {
             osk_height: parsed.osk.height,
             osk_auto_show: parsed.osk.auto_show,
             osk_suppress_kb: parsed.osk.suppress_kb,
+            osk_own_surface: parsed.osk.own_surface,
             hardware: parsed.hardware,
             perf: parsed.perf,
             ..Default::default()
@@ -582,6 +593,12 @@ impl OverrideTable {
     /// configured, else on.
     pub fn osk_suppress_kb(&self) -> bool {
         self.osk_suppress_kb.unwrap_or(true)
+    }
+
+    /// Whether the own keyboard surface replaces wvkbd:
+    /// the [osk] setting when configured, else off.
+    pub fn osk_own_surface(&self) -> bool {
+        self.osk_own_surface.unwrap_or(false)
     }
 }
 

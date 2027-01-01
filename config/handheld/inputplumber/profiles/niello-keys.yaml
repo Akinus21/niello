@@ -29,7 +29,12 @@ mapping:
     gamepad:
       button: Start
   target_events:
-  - dbus: ui_layer_next
+  # ui_touch is the keys scheme's layer-advance name since
+  # the vocabulary remediation (Jan 1, 2027): ui_layer_next
+  # is not in InputPlumber's DBus vocabulary and never
+  # fired. The daemon translates ui_touch to ui_layer_next
+  # in keys contexts (tongs vocab.rs).
+  - dbus: ui_touch
 - name: A Button
   source_event:
     gamepad:
@@ -104,8 +109,13 @@ mapping:
         name: LeftTrigger
         deadzone: 0.2
   target_events:
-  - keyboard: KeyLeftCtrl
-  - keyboard: KeyBackslash
+  # Daemon-mediated since the vocabulary remediation
+  # (audit item 9, Jan 1, 2027): keyboard targets sourced
+  # from the analog triggers emit nothing on the physical
+  # path (Gabriel's witnessed presses: RT and LT both dead
+  # in Iron). The trigger emits ui_l2 and the daemon sends
+  # Ctrl+Backslash itself (tongs vocab.rs, KeysBase).
+  - dbus: ui_l2
 - name: Right Trigger
   source_event:
     gamepad:
@@ -113,8 +123,9 @@ mapping:
         name: RightTrigger
         deadzone: 0.2
   target_events:
-  - keyboard: KeyLeftCtrl
-  - keyboard: KeyI
+  # Same mediation as LT: ui_r2, daemon sends Ctrl+I
+  # (Iron's insert-mode chord).
+  - dbus: ui_r2
 - name: R3
   source_event:
     gamepad:
@@ -127,7 +138,13 @@ mapping:
     gamepad:
       button: LeftStick
   target_events:
-  - dbus: ui_layer
+  # ui_select is the keys scheme's L3 name since the
+  # vocabulary remediation (Jan 1, 2027): ui_layer is not
+  # in InputPlumber's DBus vocabulary and never fired, so
+  # the L3 tap-close / hold-to-layer split never ran on the
+  # physical path. The daemon translates ui_select to
+  # ui_layer in keys contexts (tongs vocab.rs).
+  - dbus: ui_select
 - name: Stick Up
   source_event:
     gamepad:

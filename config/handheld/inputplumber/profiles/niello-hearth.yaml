@@ -9,6 +9,20 @@
 # LT pages the grid. Guide, Quick Access and View keep their
 # shell D-Bus meanings, and L3 still enters the keys layers,
 # so the shell is never trapped inside the launcher.
+#
+# Remediation notes (Jan 1, 2027): three of these bindings
+# were dead as authored. Menu targeted keyboard KeyMenu,
+# which is not an InputPlumber keyboard capability at all
+# (InputPlumber logged "Invalid keyboard string: KeyMenu"
+# on every load), and X targeted KeyBackSpace, a
+# misspelling of KeyBackspace — both fixed, Menu by moving
+# to dbus ui_option with the daemon sending the Menu keysym
+# itself in the Hearth context (tongs vocab.rs). LT and RT
+# were keyboard targets sourced from the analog triggers,
+# which emit nothing on the physical path (audit item 9);
+# they now emit ui_l2 / ui_r2 and the daemon sends
+# Page_Down / Return. L3 rides ui_select, the keys scheme's
+# layer name (ui_layer is outside the DBus vocabulary).
 version: 1
 kind: DeviceProfile
 name: niello-hearth
@@ -40,7 +54,7 @@ mapping:
     gamepad:
       button: Start
   target_events:
-  - keyboard: KeyMenu
+  - dbus: ui_option
 - name: A Button
   source_event:
     gamepad:
@@ -58,7 +72,7 @@ mapping:
     gamepad:
       button: West
   target_events:
-  - keyboard: KeyBackSpace
+  - keyboard: KeyBackspace
 - name: Y Button
   source_event:
     gamepad:
@@ -110,7 +124,7 @@ mapping:
         name: LeftTrigger
         deadzone: 0.2
   target_events:
-  - keyboard: KeyPageDown
+  - dbus: ui_l2
 - name: Right Trigger
   source_event:
     gamepad:
@@ -118,13 +132,13 @@ mapping:
         name: RightTrigger
         deadzone: 0.2
   target_events:
-  - keyboard: KeyEnter
+  - dbus: ui_r2
 - name: L3
   source_event:
     gamepad:
       button: LeftStick
   target_events:
-  - dbus: ui_layer
+  - dbus: ui_select
 - name: Stick Left
   source_event:
     gamepad:

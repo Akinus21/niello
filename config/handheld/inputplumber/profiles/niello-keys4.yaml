@@ -2,6 +2,28 @@ version: 1
 kind: DeviceProfile
 name: niello-keys4
 description: Niello Handheld profile niello-keys4
+# Layer 4 (More) of the keys scheme. Since the vocabulary
+# remediation (Jan 1, 2027) the action buttons emit free
+# InputPlumber vocabulary names and the daemon translates
+# them to this layer's catalogue actions, gated on layer 4
+# being in force (tongs vocab.rs LAYER_ACTIONS) — the
+# catalogue event names themselves are not in InputPlumber's
+# DBus vocabulary and never fired. R3 and the stick's
+# left/right ride the chord transport (reserved niri chords,
+# tongs chords.rs): the stick because dispatch consumes its
+# directionals before any translation can see them, R3
+# because ui_r3 is reserved for Lock in every context.
+# Menu/L3 are the layer controls (ui_touch advances/wraps,
+# ui_select leaves).
+#
+# Guide and Quick Access are the GLOBAL handlers here, as in
+# every layer: Guide taps to the launcher / holds for
+# Recents, Quick opens quick settings. This profile once
+# wished them to niri_quit and niri_power_off_monitors; that
+# remap stays refused (audit, Jan 1, 2027) — a layer that
+# can quit the compositor or blank the monitors from the two
+# buttons every other context treats as safe globals is a
+# trap, and global means global.
 target_devices:
 - keyboard
 - mouse
@@ -11,13 +33,13 @@ mapping:
     gamepad:
       button: Guide
   target_events:
-  - dbus: niri_quit
+  - dbus: ui_guide
 - name: Quick Access
   source_event:
     gamepad:
       button: QuickAccess
   target_events:
-  - dbus: niri_power_off_monitors
+  - dbus: ui_quick
 - name: Select
   source_event:
     gamepad:
@@ -31,67 +53,67 @@ mapping:
     gamepad:
       button: Start
   target_events:
-  - dbus: ui_layer_next
+  - dbus: ui_touch
 - name: A Button
   source_event:
     gamepad:
       button: South
   target_events:
-  - dbus: niri_move_window_up
+  - dbus: ui_accept
 - name: B Button
   source_event:
     gamepad:
       button: East
   target_events:
-  - dbus: niri_move_window_down
+  - dbus: ui_back
 - name: X Button
   source_event:
     gamepad:
       button: West
   target_events:
-  - dbus: niri_consume_window_into_column
+  - dbus: ui_context
 - name: Y Button
   source_event:
     gamepad:
       button: North
   target_events:
-  - dbus: niri_expel_window_from_column
+  - dbus: ui_option
 - name: D-Up
   source_event:
     gamepad:
       button: DPadUp
   target_events:
-  - dbus: niri_center_column
+  - dbus: ui_volume_up
 - name: D-Down
   source_event:
     gamepad:
       button: DPadDown
   target_events:
-  - dbus: niri_center_visible_columns
+  - dbus: ui_volume_down
 - name: D-Left
   source_event:
     gamepad:
       button: DPadLeft
   target_events:
-  - dbus: niri_move_column_to_first
+  - dbus: ui_volume_mute
 - name: D-Right
   source_event:
     gamepad:
       button: DPadRight
   target_events:
-  - dbus: niri_move_column_to_last
+  - dbus: ui_quick2
 - name: LB
   source_event:
     gamepad:
       button: LeftBumper
   target_events:
-  - dbus: niri_maximize_window_to_edges
+  - dbus: ui_l1
 - name: RB
   source_event:
     gamepad:
       button: RightBumper
   target_events:
-  - dbus: niri_expand_column_to_available_width
+  - dbus: ui_r1
 - name: Left Trigger
   source_event:
     gamepad:
@@ -99,7 +121,7 @@ mapping:
         name: LeftTrigger
         deadzone: 0.2
   target_events:
-  - dbus: niri_reset_window_height
+  - dbus: ui_l2
 - name: Right Trigger
   source_event:
     gamepad:
@@ -107,19 +129,23 @@ mapping:
         name: RightTrigger
         deadzone: 0.2
   target_events:
-  - dbus: niri_screenshot_screen
+  - dbus: ui_r2
 - name: R3
   source_event:
     gamepad:
       button: RightStick
   target_events:
-  - dbus: niri_switch_preset_column_width
+  # Chord transport: niri:SwitchPresetColumnWidth
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyLeftShift
+  - keyboard: KeyF2
 - name: L3
   source_event:
     gamepad:
       button: LeftStick
   target_events:
-  - dbus: ui_layer
+  - dbus: ui_select
 - name: Stick Up
   source_event:
     gamepad:
@@ -130,7 +156,10 @@ mapping:
   target_events:
   - keyboard: KeyLeftMeta
   - keyboard: KeyLeftShift
-  - keyboard: KeyReturn
+  # KeyEnter, not KeyReturn: KeyReturn is not an
+  # InputPlumber keyboard capability (the tripwire caught
+  # it, Jan 1, 2027 — this chord was dead as authored).
+  - keyboard: KeyEnter
 - name: Stick Down
   source_event:
     gamepad:
@@ -151,7 +180,9 @@ mapping:
         direction: left
         deadzone: 0.3
   target_events:
-  - dbus: niri_set_window_height_sub10pct
+  # Chord transport: niri:SetWindowHeight:sub10pct
+  - keyboard: KeyLeftShift
+  - keyboard: KeyF24
 - name: Stick Right
   source_event:
     gamepad:
@@ -160,7 +191,10 @@ mapping:
         direction: right
         deadzone: 0.3
   target_events:
-  - dbus: niri_set_window_height_add10pct
+  # Chord transport: niri:SetWindowHeight:add10pct
+  - keyboard: KeyLeftCtrl
+  - keyboard: KeyLeftAlt
+  - keyboard: KeyF24
 - name: Joystick Mouse
   source_event:
     gamepad:

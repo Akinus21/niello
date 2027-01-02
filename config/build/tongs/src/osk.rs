@@ -43,8 +43,16 @@ pub const REPEAT_INTERVAL: Duration = Duration::from_millis(150);
 
 /// LT double-tap window for the Caps latch (replication spec
 /// 3.7): a second LT press within this window of the first
-/// latches Caps instead of re-arming one-shot Shift.
-pub const CAPS_DOUBLE_TAP: Duration = Duration::from_millis(350);
+/// latches Caps instead of re-arming one-shot Shift. Widened
+/// 350 -> 600 ms (Jan 2, 2027): the 350 ms window was tuned to
+/// scripted hook proofs; a human double-pull on the analog
+/// trigger lands ~400-600 ms press-to-press and missed it
+/// every time, so physical LT could only ever re-arm Shift
+/// (silently — the own surface gives the arm no effect, no
+/// journal line, no visual state). Two deliberate one-shot
+/// shifts inside 600 ms now latch Caps instead; the OSD
+/// announces the latch, so the trade is visible.
+pub const CAPS_DOUBLE_TAP: Duration = Duration::from_millis(600);
 
 /// Left-stick stepping (Gabriel, Dec 29, 2026): the stick is
 /// the OSK's only navigator. A direction engages at
@@ -2716,6 +2724,42 @@ mod tests {
         assert!(st.toggle_dock());
         st.on_hide();
         assert!(st.dock_top());
+    }
+
+    #[test]
+    fn lt_double_tap_at_human_cadence_latches_caps() {
+        // Regression (Jan 2, 2027): at the old 350 ms window a
+        // human double-pull on the analog trigger (~550 ms
+        // press-to-press) never latched Caps — the second pull
+        // silently re-armed one-shot Shift instead. 550 ms is
+        // inside the widened 600 ms window and must latch.
+        let mut st = shown_state();
+        let t = Instant::now();
+        let fx = st.shift(t);
+        assert_eq!(fx.len(), 3);
+        assert!(!st.caps_latched());
+        let fx = st.shift(t + Duration::from_millis(550));
+        assert_eq!(
+            fx,
+            vec![Effect::Key("Caps_Lock"), Effect::Osd("Caps On")]
+        );
+        assert!(st.caps_latched());
+    }
+
+    #[test]
+    fn lt_presses_beyond_the_window_do_not_latch_caps() {
+        // Two one-shot shifts spaced well past the window are
+        // two separate arms, never a Caps latch.
+        let mut st = shown_state();
+        let t = Instant::now();
+        let fx = st.shift(t);
+        assert_eq!(fx.len(), 3);
+        let fx = st.shift(t + Duration::from_millis(900));
+        assert_eq!(fx.len(), 3, "900 ms spacing must re-arm, not latch");
+        assert!(!st.caps_latched());
+        let fx = st.shift(t + Duration::from_millis(1800));
+        assert_eq!(fx.len(), 3);
+        assert!(!st.caps_latched());
     }
 
     #[test]

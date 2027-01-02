@@ -657,8 +657,14 @@ fn exec_osk_effects(effects: Vec<Effect>, extent: (u32, u32)) {
                     );
                 }
             }
-            Effect::Key(k) => send_key(k),
-            Effect::CommitText(text) => send_text(&text),
+            Effect::Key(k) => {
+                eprintln!("tongs: osk: key: {k}");
+                send_key(k);
+            }
+            Effect::CommitText(text) => {
+                eprintln!("tongs: osk: commit: {text:?}");
+                send_text(&text);
+            }
             Effect::LearnWord(word) => {
                 // The caller filters this out for
                 // password-purpose fields (spec 3.8); here we
@@ -1375,6 +1381,7 @@ fn handle_osk_event(
                 "ui_right" => sh.osk.stick_event(Dir::Right, value, now),
                 "ui_osk_confirm" => {
                     if sh.osk.shot_edge(Shot::Confirm, value) {
+                        eprintln!("tongs: osk: shot: confirm");
                         let fx = sh.osk.confirm_press();
                         // Arm the long-press alternates timer
                         // (own surface; a no-op otherwise).
@@ -1390,6 +1397,7 @@ fn handle_osk_event(
                 }
                 "ui_osk_shift" => {
                     if sh.osk.shot_edge(Shot::Shift, value) {
+                        eprintln!("tongs: osk: shot: shift");
                         sh.osk.shift(now)
                     } else {
                         Vec::new()
@@ -1397,6 +1405,7 @@ fn handle_osk_event(
                 }
                 "ui_osk_enter" => {
                     if sh.osk.shot_edge(Shot::Enter, value) {
+                        eprintln!("tongs: osk: shot: enter");
                         sh.osk.enter()
                     } else {
                         Vec::new()
@@ -1404,6 +1413,7 @@ fn handle_osk_event(
                 }
                 "ui_osk_space" => {
                     if sh.osk.shot_edge(Shot::Space, value) {
+                        eprintln!("tongs: osk: shot: space");
                         sh.osk.space()
                     } else {
                         Vec::new()
@@ -1451,6 +1461,7 @@ fn handle_osk_event(
                         sh.osk_layer_press = None;
                     }
                     if sh.osk.shot_edge(Shot::Layer, value) {
+                        eprintln!("tongs: osk: shot: layer");
                         sh.osk.layer_key()
                     } else {
                         Vec::new()
@@ -2085,37 +2096,67 @@ async fn watch_inputplumber_ui_events(
     signal: Arc<ReconSignal>,
 ) {
     use futures_lite::StreamExt as _;
-    let conn = match zbus::Connection::system().await {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("tongs: ui events: cannot connect to system bus: {e}");
-            return;
+    // Failure posture mirrors the niri focus stream (32d7bb3):
+    // this watcher used to subscribe once and end silently on
+    // the first stream error or EOF — no log line, no retry —
+    // leaving a live daemon whose pad badge events simply
+    // never arrived (the residual gap in the Jan 1, 2027 OSK
+    // badge diagnosis; nothing could prove whether the stream
+    // had died mid-evening). A dead stream now costs a
+    // reconnect, not the watcher, and every failure is logged.
+    loop {
+        let conn = match zbus::Connection::system().await {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!(
+                    "tongs: ui events: cannot connect to system bus: {e}; retrying"
+                );
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+        let rule = match zbus::MatchRule::builder()
+            .sender("org.shadowblip.InputPlumber")
+            .and_then(|b| b.path("/org/shadowblip/InputPlumber/devices/target/dbus0"))
+            .and_then(|b| b.interface("org.shadowblip.Input.DBusDevice"))
+            .and_then(|b| b.member("InputEvent"))
+        {
+            Ok(b) => b.build(),
+            Err(e) => {
+                // A bad rule is a build-time defect, not a
+                // transient failure: retrying cannot fix it.
+                eprintln!("tongs: ui events: bad match rule: {e}");
+                return;
+            }
+        };
+        let mut stream =
+            match zbus::MessageStream::for_match_rule(rule, &conn, Some(64)).await {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!(
+                        "tongs: ui events: cannot subscribe: {e}; reconnecting"
+                    );
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+            };
+        eprintln!("tongs: ui events: subscribed to InputPlumber dbus0 InputEvent");
+        while let Some(msg) = stream.next().await {
+            match msg {
+                Ok(msg) => {
+                    if let Ok((event, value)) =
+                        msg.body().deserialize::<(String, f64)>()
+                    {
+                        dispatch_ui_event(&shared, &signal, &event, value);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("tongs: ui events: stream error: {e}");
+                }
+            }
         }
-    };
-    let rule = match zbus::MatchRule::builder()
-        .sender("org.shadowblip.InputPlumber")
-        .and_then(|b| b.path("/org/shadowblip/InputPlumber/devices/target/dbus0"))
-        .and_then(|b| b.interface("org.shadowblip.Input.DBusDevice"))
-        .and_then(|b| b.member("InputEvent"))
-    {
-        Ok(b) => b.build(),
-        Err(e) => {
-            eprintln!("tongs: ui events: bad match rule: {e}");
-            return;
-        }
-    };
-    let mut stream = match zbus::MessageStream::for_match_rule(rule, &conn, Some(64)).await {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("tongs: ui events: cannot subscribe: {e}");
-            return;
-        }
-    };
-    while let Some(msg) = stream.next().await {
-        let Ok(msg) = msg else { continue };
-        if let Ok((event, value)) = msg.body().deserialize::<(String, f64)>() {
-            dispatch_ui_event(&shared, &signal, &event, value);
-        }
+        eprintln!("tongs: ui events: stream ended; reconnecting");
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
